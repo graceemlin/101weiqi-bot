@@ -20,47 +20,53 @@ The bot uses [goquery](https://github.com/PuerkitoBio/goquery) for parsing webpa
 <img src="https://github.com/graceemlin/101weiqi-bot/blob/main/docs/profile.webp" width=50% height=50%> <img src="https://github.com/graceemlin/101weiqi-bot/blob/main/docs/compare.webp" width=49% height=50%>
 
 ### Setting up 101weiqi-bot:
-1. Clone the 101weiqi-bot repository from GitHub:\
-   `git clone https://github.com/graceemlin/101weiqi-bot`
-2. Navigate to the project directory on your machine:\
-   `cd 101weiqi-bot`
-3. Initialize the project as a Go module:\
-   `go mod init 101weiqi-bot`
-4. Download dependencies:\
-   `go mod tidy`
-5. Configure `main.go`:
-    * Credentials: Set `bot.Username` and `bot.Password` to your 101weiqi.com account credentials.
-    * Discord Bot Token: Set `bot.BotToken` to your Discord Bot Token (obtained from the [Discord Developer Portal](https://discord.com/developers/applications)).
-    * Filepath Information: Update `bot.CacheDir`, `bot.CacheFile`, and `bot.HistogramFile` as needed.
-    * Help Message: Customize `bot.HelpMessage` if desired (101weiqi endpoint URLs such as `bot.AttentionURL`, `bot.HomeURL`, `bot.LeaderboardURL`, `bot.LoginURL`, and `bot.LoginWQURL` are preconfigured).
-6. Run 101weiqi-bot:\
-   `go run main.go`
+Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot application.
+
+1. Create a Discord bot in the [Discord Developer Portal](https://discord.com/developers/applications):
+    * Copy your **Bot Token**.
+    * Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent** (required on startup).
+    * Invite the bot to your server via **OAuth2 → URL Generator** (`bot` scope) with **View Channels**, **Send Messages**, and **Attach Files** (for `-g` charts) permissions.
+2. Clone the repository and install dependencies:
+   ```sh
+   git clone https://github.com/graceemlin/101weiqi-bot
+   cd 101weiqi-bot
+   go mod init 101weiqi-bot
+   go mod tidy
+   ```
+3. Configure `main.go`:
+    * **Discord Bot Token:** Set `bot.BotToken`.
+    * **101weiqi Credentials:** Set `bot.Username` and `bot.Password`. A dedicated 101weiqi account is recommended — the bot automatically friends queried users to fetch non-Top-100 results and disallows looking up `bot.Username` itself.
+    * **Cache & Output Paths (optional):** `bot.CacheDir` (leaderboard caches, auto-created), `bot.CacheFile` (friend ID cache), and `bot.HistogramFile` (temporary PNG for `-g`) default to files inside `cache/`. If you move `CacheFile` or `HistogramFile` outside `CacheDir`, create its parent directory first.
+    * **Help Message & URLs (optional):** Customize `bot.HelpMessage` if desired; 101weiqi URLs (`bot.AttentionURL`, `bot.HomeURL`, `bot.LeaderboardURL`, `bot.LoginURL`, `bot.LoginWQURL`) are preconfigured.
+4. Run 101weiqi-bot:
+   ```sh
+   go run main.go
+   ```
 
 ### Using 101weiqi-bot:
 ```
-!profile [user] [flags]
-   - Retrieves and analyzes skill test data for any user, providing a comprehensive performance overview for each skill test level.
-   - Displays relevant user statistics for measuring overall performance, including:
-      * Hardest level passed
+!profile <user> [-ftg]
+   - Retrieves and analyzes skill test data for a 101weiqi user (other than the bot's own account), providing a performance overview for each skill test level.
+   - Displays summary statistics:
+      * Highest level passed
       * Perfect scores
-      * Leaderboard placements
+      * Global leaderboard placements
 
-!compare [user1] [user2] [flags]
-   - Compares the skill test data of two users side-by-side, highlighting key differences in performance for each skill test level.
-   - Utilizes diff syntax highlighting in Discord codeblocks for clearer comparisons and added flair.
-   - Tracks head-to-head results and outputs overall performance statistics.
+!compare <user1> <user2> [-ftg]
+   - Compares the skill test data of two users side-by-side using Discord diff syntax highlighting.
+   - Tracks head-to-head results (wins, losses, ties, no contest) and overall summary statistics.
 
 !help
-   - Displays a help message.
+   - Displays the configured help message.
 
-Currently supported flags:
-    -f : Forces cache invalidation, ensuring the most up-to-date information is received.
-    -t : Truncates the output to provide a concise summary.
-    -g : Outputs histograms for visualizing performance trends.
+Supported flags (combine multiple flags into one token, e.g. -fg or -ftg):
+    -f : Forces a refresh of the cached skill test leaderboards.
+    -t : Truncates the per-level table to show only the summary.
+    -g : Outputs completion-time histograms for the queried user(s).
 ```
 
 ### Changelog 
- * **2026-12-09** : Refactored the `bot` package for readability and idiomatic Go conventions (camelCase naming, doc comments, grouped imports, `io.ReadAll`, early-return guards), updated `main.go` to match the renamed exported configuration fields (e.g., `BotToken`, `Username`, `Password`, `AttentionURL`), and added safer error/nil handling during Discord session startup, message handling, and cache writes.
+ * **2026-12-09** : Refactored the `bot` package for readability and idiomatic Go conventions (camelCase naming, doc comments, grouped imports, `io.ReadAll`, early-return guards), added safer error/nil handling and fixed `saveFriendCache` temporary file creation for nested paths, updated `main.go` with renamed configuration fields and working defaults, and updated setup/usage docs in the README.
  * **2025-11-18** : Unarchived 101weiqi-bot and added support for the updated 101weiqi.com interface.
  * **2025-04-29** : 101weiqi-bot is currently non-functional as its data source, 101weiqi.com, is undergoing significant updates. Suspending development of this project until the 101weiqi.com website reaches operational stability.
  * **2025-02-28** : Merged and adjusted @redreoicy's formatting PR.

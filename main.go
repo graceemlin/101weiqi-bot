@@ -7,11 +7,11 @@ func main() {
 	bot.Username = "$USERNAME"
 	bot.Password = "$PASSWORD"
 
-	bot.CacheDir = "path/to/cachedir"
-	bot.CacheFile = "path/to/cachefile.txt"
-	bot.HistogramFile = "path/to/histogramfile.png"
+	bot.CacheDir = "cache"
+	bot.CacheFile = "cache/friends.txt"
+	bot.HistogramFile = "cache/histogram.png"
 
-	bot.HelpMessage = "DEFAULT_HELP_MESSAGE"
+	bot.HelpMessage = "Usage:\n!profile <username> [-ftg]\n!compare <user1> <user2> [-ftg]\nFlags: -f (refresh cache), -t (truncate output), -g (plot histogram)"
 
 	bot.AttentionURL = "https://www.101weiqi.com/attionuser/"
 	bot.HomeURL = "https://www.101weiqi.com/home/"

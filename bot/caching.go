@@ -55,7 +55,7 @@ func loadFriendCache() {
 func saveFriendCache() {
 	// create a temporary file
 	tempDirectory := filepath.Dir(CacheFile)
-	tempFriendCache, err := os.CreateTemp(tempDirectory, CacheFile+".tmp")
+	tempFriendCache, err := os.CreateTemp(tempDirectory, filepath.Base(CacheFile)+".tmp")
 	if err != nil {
 		log.Fatal("Error creating temporary friend cache file:", err)
 	}
