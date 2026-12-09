@@ -1,96 +1,94 @@
 package bot
 
 import (
-	"io/ioutil"
+	"io"
 	"log"
 	"strconv"
 	"sync"
 	"time"
 )
 
-func concurrent_leaderboard_retrieval(cached bool) map[int]string {
-	var wait_group sync.WaitGroup
-	pop_to_cached_leaderboard_text := make(map[int]string)
-	var leaderboard_mutex sync.Mutex
+func concurrentLeaderboardRetrieval(cached bool) map[int]string {
+	var waitGroup sync.WaitGroup
+	leaderboards := make(map[int]string, 22)
+	var leaderboardMutex sync.Mutex
 
-	for pop := 1; pop <= 22; pop++ {
+	for popLevel := 1; popLevel <= 22; popLevel++ {
 		// track the number of goroutines
-		wait_group.Add(1)
+		waitGroup.Add(1)
 
 		// pass current pop to a goroutine
-		go func(pop int) {
+		go func(popLevel int) {
 			// track the number of go routines
-			defer wait_group.Done()
+			defer waitGroup.Done()
 
 			// fetch leaderboard text
-			leaderboard_text := fetch_leaderboard(cached, pop)
+			leaderboardText := fetchLeaderboard(cached, popLevel)
 
 			// protect map access with mutex
-			leaderboard_mutex.Lock()
+			leaderboardMutex.Lock()
 
 			// populate pop_to_cached_leaderboard_text map
-			pop_to_cached_leaderboard_text[pop] = leaderboard_text
+			leaderboards[popLevel] = leaderboardText
 
-			leaderboard_mutex.Unlock()
-		}(pop)
+			leaderboardMutex.Unlock()
+		}(popLevel)
 	}
 
 	// wait until all goroutines in the wait group finish
-	wait_group.Wait()
+	waitGroup.Wait()
 
 	// return the populated leaderboard map
-	return pop_to_cached_leaderboard_text
+	return leaderboards
 }
 
-func fetch_leaderboard(cached bool, pop int) string {
+func fetchLeaderboard(cached bool, popLevel int) string {
 	// check if a local copy of the leaderboard exists
-	if cached == true {
-		pop_local_text, ok := get_local_leaderboard(pop)
-		if ok == true {
-			return pop_local_text
+	if cached {
+		if cachedText, found := getLocalLeaderboard(popLevel); found {
+			return cachedText
 		}
 	}
 
 	// construct pop URL
-	popURL := LEADERBOARDURL + strconv.Itoa(pop) + "/"
+	popURL := LeaderboardURL + strconv.Itoa(popLevel) + "/"
 
 	// GET pop URL
-	pop_url_get_response, pop_url_get_response_error := client.Get(popURL)
-	if pop_url_get_response_error != nil || pop_url_get_response.StatusCode != 200 {
-		for i := 0; i < 5; i++ {
+	response, err := client.Get(popURL)
+	if err != nil || response.StatusCode != 200 {
+		for attempt := 0; attempt < 5; attempt++ {
 			time.Sleep(20 * time.Millisecond)
-			
+
 			// troubleshooting rate limits
 			log.Println(popURL)
 			log.Println("slept for 20 ms")
-			
-			pop_url_get_response, pop_url_get_response_error = client.Get(popURL)
-			if pop_url_get_response_error == nil && pop_url_get_response.StatusCode == 200 {
+
+			response, err = client.Get(popURL)
+			if err == nil && response.StatusCode == 200 {
 				break
-			}			
+			}
 		}
 	}
-	
-	if pop_url_get_response_error != nil {
-		log.Fatal("Error fetching pop URL:", pop_url_get_response_error)
-	}
-	
-	if pop_url_get_response.StatusCode != 200 {
-		log.Fatalf("Fetching pop URL gives status code error: %s %d %s", popURL, pop_url_get_response.StatusCode, pop_url_get_response.Status)
-	}
-	
-	defer pop_url_get_response.Body.Close()
-	
-	// convert pop URL GET response body to text
-	pop_url_get_response_body, pop_url_get_response_body_read_error := ioutil.ReadAll(pop_url_get_response.Body)
-	if pop_url_get_response_body_read_error != nil {
-		log.Fatal(pop_url_get_response_body_read_error)
-	}
-	pop_url_get_response_body_text := string(pop_url_get_response_body)
 
+	if err != nil {
+		log.Fatal("Error fetching pop URL:", err)
+	}
+
+	if response.StatusCode != 200 {
+		log.Fatalf("Fetching pop URL gives status code error: %s %d %s", popURL, response.StatusCode, response.Status)
+	}
+	defer response.Body.Close()
+
+	// convert pop URL GET response body to text
+	responseBody, err := io.ReadAll(response.Body)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	leaderboardText := string(responseBody)
 	// cache current leaderboard text
-	add_to_skill_test_cache(pop, pop_url_get_response_body_text)
+	addToSkillTestCache(popLevel, leaderboardText)
 
 	// return leaderboard text
-	return pop_url_get_response_body_text
+	return leaderboardText
 }

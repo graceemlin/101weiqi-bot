@@ -9,152 +9,149 @@ import (
 	"strings"
 )
 
-var CACHEFILE string
-var cached_friends_map map[string]string
-var skill_test_caches map[int]string
+// CacheFile is the file path for persisting friend username-to-userID mappings.
+var CacheFile string
 
-func load_friend_cache() {
+var (
+	cachedFriendsMap map[string]string
+	skillTestCaches  map[int]string
+)
+
+func loadFriendCache() {
 	// check if file exists
-	_, file_retrieval_error := os.Stat(CACHEFILE)
-	if os.IsNotExist(file_retrieval_error) {
+	_, err := os.Stat(CacheFile)
+	if os.IsNotExist(err) {
 		log.Println("No cache file to load.")
 		return
 	}
 
 	// open cache file
-	friend_file, error_opening_friend_file := os.OpenFile(CACHEFILE, os.O_RDONLY, 0644)
-	if error_opening_friend_file != nil {
-		log.Fatal("Error opening friend file", error_opening_friend_file)
+	friendFile, err := os.OpenFile(CacheFile, os.O_RDONLY, 0o644)
+	if err != nil {
+		log.Fatal("Error opening friend file", err)
 	}
-	defer friend_file.Close()
+	defer friendFile.Close()
 
 	// scan friend info from the cache file into the friends map
-	scanner := bufio.NewScanner(friend_file)
+	scanner := bufio.NewScanner(friendFile)
 	for scanner.Scan() {
 		line := scanner.Text()
 		parts := strings.SplitN(line, ":", 2)
 		if len(parts) == 2 {
 			username := parts[0]
-			user_id := parts[1]
-			if username != "" && user_id != "" {
-				cached_friends_map[username] = user_id
+			userID := parts[1]
+			if username != "" && userID != "" {
+				cachedFriendsMap[username] = userID
 			}
 		}
 	}
 
 	// check for scanner errors
-	scanner_error := scanner.Err()
-	if scanner_error != nil {
-		log.Fatal("Error reading friend cache file:", scanner_error)
+	if err := scanner.Err(); err != nil {
+		log.Fatal("Error reading friend cache file:", err)
 	}
 }
 
-func save_friend_cache() {
+func saveFriendCache() {
 	// create a temporary file
-	temp_dir := filepath.Dir(CACHEFILE)
-	temp_friend_cache, temp_friend_cache_error := os.CreateTemp(temp_dir, CACHEFILE+".tmp")
-	if temp_friend_cache_error != nil {
-		log.Fatal("Error creating temporary friend cache file:", temp_friend_cache)
+	tempDirectory := filepath.Dir(CacheFile)
+	tempFriendCache, err := os.CreateTemp(tempDirectory, CacheFile+".tmp")
+	if err != nil {
+		log.Fatal("Error creating temporary friend cache file:", err)
 	}
 
 	// write updated friend information to the temp file
-	friend_writer := bufio.NewWriter(temp_friend_cache)
-	for username, user_id := range cached_friends_map {
-		fmt.Fprintf(friend_writer, "%s:%s\n", username, user_id)
+	friendWriter := bufio.NewWriter(tempFriendCache)
+	for username, userID := range cachedFriendsMap {
+		fmt.Fprintf(friendWriter, "%s:%s\n", username, userID)
 	}
 
-	friend_write_error := friend_writer.Flush()
-	if friend_write_error != nil {
-		log.Fatal("Error writing to friend file", friend_write_error)
+	if err := friendWriter.Flush(); err != nil {
+		log.Fatal("Error writing to friend file", err)
 	}
-	temp_friend_cache.Close()
+	tempFriendCache.Close()
 
 	// replace the cache file with the temp file
-	friend_rename_error := os.Rename(temp_friend_cache.Name(), CACHEFILE)
-	if friend_rename_error != nil {
-		log.Fatal("Error renaming temporary cache file:", friend_rename_error)
+	if err := os.Rename(tempFriendCache.Name(), CacheFile); err != nil {
+		log.Fatal("Error renaming temporary cache file:", err)
 	}
-
 }
 
-func get_user_id_from_friend_cache(username string) (string, bool) {
-	user_id, ok := cached_friends_map[username]
-	return user_id, ok
+func getUserIDFromFriendCache(username string) (string, bool) {
+	userID, found := cachedFriendsMap[username]
+	return userID, found
 }
 
-func add_to_friend_cache(username string, user_id string) {
-	cached_friends_map[username] = user_id
-	save_friend_cache()
+func addToFriendCache(username, userID string) {
+	cachedFriendsMap[username] = userID
+	saveFriendCache()
 }
 
-func load_skill_test_caches() {
-	for pop := 1; pop <= 22; pop++ {
+func loadSkillTestCaches() {
+	for popLevel := 1; popLevel <= 22; popLevel++ {
 		// construct temp cache file name
-		temp_cache := filepath.Join(CACHEDIR, fmt.Sprintf("pop_%d.txt", pop))
+		tempCachePath := filepath.Join(CacheDir, fmt.Sprintf("pop_%d.txt", popLevel))
 
 		// check if file exists
-		_, temp_cache_retrieval_error := os.Stat(temp_cache)
-		if os.IsNotExist(temp_cache_retrieval_error) {
-			log.Printf("Cache file for pop %d does not exist.", pop)
+		_, err := os.Stat(tempCachePath)
+		if os.IsNotExist(err) {
+			log.Printf("Cache file for pop %d does not exist.", popLevel)
 			continue
 		}
 
 		// open temp cache file for current level copy data to local leaderboard string
-		temp_cache_file, error_opening_temp_cache := os.Open(temp_cache)
-		if error_opening_temp_cache != nil {
-			log.Fatal("Error opening temp leaderboard cache file", error_opening_temp_cache)
+		tempCacheFile, err := os.Open(tempCachePath)
+		if err != nil {
+			log.Fatal("Error opening temp leaderboard cache file", err)
 		}
-		defer temp_cache_file.Close()
+		defer tempCacheFile.Close()
 
-		var local_leaderboard strings.Builder
-		scanner := bufio.NewScanner(temp_cache_file)
+		var localLeaderboard strings.Builder
+		scanner := bufio.NewScanner(tempCacheFile)
 		for scanner.Scan() {
-			local_leaderboard.WriteString(scanner.Text())
-			local_leaderboard.WriteString("\n")
+			localLeaderboard.WriteString(scanner.Text())
+			localLeaderboard.WriteString("\n")
 		}
 
 		// check for scanner errors
-		scanner_error := scanner.Err()
-		if scanner_error != nil {
-			log.Fatal("Error reading temp cache file", scanner_error)
+		if err := scanner.Err(); err != nil {
+			log.Fatal("Error reading temp cache file", err)
 		}
 
 		// populate pop to leaderboard map with cached leaderboard data
-		skill_test_caches[pop] = local_leaderboard.String()
+		skillTestCaches[popLevel] = localLeaderboard.String()
 	}
 }
 
-func save_skill_test_cache(pop int, leaderboard_text string) {
+func saveSkillTestCache(popLevel int, leaderboardText string) {
 	// construct temp cache file name
-	temp_cache := filepath.Join(CACHEDIR, fmt.Sprintf("pop_%d.txt", pop))
+	tempCachePath := filepath.Join(CacheDir, fmt.Sprintf("pop_%d.txt", popLevel))
 
 	// create temp leaderboard cache file
-	temp_skill_test_file, temp_skill_test_file_creation_error := os.CreateTemp(CACHEDIR, fmt.Sprintf("pop_%d.tmp", pop))
-	if temp_skill_test_file_creation_error != nil {
-		log.Fatal("Error creating temporary leaderboard cache file", temp_skill_test_file_creation_error)
+	tempSkillTestFile, err := os.CreateTemp(CacheDir, fmt.Sprintf("pop_%d.tmp", popLevel))
+	if err != nil {
+		log.Fatal("Error creating temporary leaderboard cache file", err)
 	}
 
 	// write to temp leaderboard cache file
-	_, temp_skill_test_file_write_error := temp_skill_test_file.WriteString(leaderboard_text)
-	if temp_skill_test_file_write_error != nil {
-		log.Fatal("Error writing to temporary leaderboard cache file", temp_skill_test_file_write_error)
+	if _, err := tempSkillTestFile.WriteString(leaderboardText); err != nil {
+		log.Fatal("Error writing to temporary leaderboard cache file", err)
 	}
 
-	temp_skill_test_file.Close()
+	tempSkillTestFile.Close()
 
 	// replace the cache file with the temp file
-	temp_skill_test_file_rename_error := os.Rename(temp_skill_test_file.Name(), temp_cache)
-	if temp_skill_test_file_rename_error != nil {
-		log.Fatal("Error renaming temporary leaderboard cache file", temp_skill_test_file_rename_error)
+	if err := os.Rename(tempSkillTestFile.Name(), tempCachePath); err != nil {
+		log.Fatal("Error renaming temporary leaderboard cache file", err)
 	}
 }
 
-func get_local_leaderboard(pop int) (string, bool) {
-	local_leaderboard_text, ok := skill_test_caches[pop]
-	return local_leaderboard_text, ok
+func getLocalLeaderboard(popLevel int) (string, bool) {
+	leaderboardText, found := skillTestCaches[popLevel]
+	return leaderboardText, found
 }
 
-func add_to_skill_test_cache(pop int, leaderboard_text string) {
-	skill_test_caches[pop] = leaderboard_text
-	save_skill_test_cache(pop, leaderboard_text)
+func addToSkillTestCache(popLevel int, leaderboardText string) {
+	skillTestCaches[popLevel] = leaderboardText
+	saveSkillTestCache(popLevel, leaderboardText)
 }

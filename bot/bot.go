@@ -2,7 +2,6 @@ package bot
 
 import (
 	"fmt"
-	"github.com/bwmarrin/discordgo"
 	"log"
 	"net/http"
 	"net/http/cookiejar"
@@ -10,16 +9,33 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+
+	"github.com/bwmarrin/discordgo"
 )
 
-var BOTTOKEN, LOGINURL, LOGINWQURL, HOMEURL, CACHEDIR, HELPMESSAGE string
-var client *http.Client
+var (
+	// BotToken is the Discord bot authentication token.
+	BotToken string
+	// LoginURL is the 101weiqi login page URL.
+	LoginURL string
+	// LoginWQURL is the 101weiqi login endpoint URL.
+	LoginWQURL string
+	// HomeURL is the 101weiqi homepage URL.
+	HomeURL string
+	// CacheDir is the directory path where leaderboard caches are saved.
+	CacheDir string
+	// HelpMessage is the text sent in response to !help.
+	HelpMessage string
 
+	client *http.Client
+)
+
+// Init initializes the HTTP client with a cookie jar, logs in to 101weiqi, and loads caches.
 func Init() {
 	// create a cookiejar to store cookies
-	jar, jar_error := cookiejar.New(nil)
-	if jar_error != nil {
-		log.Fatal("Error creating cookiejar:", jar_error)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		log.Fatal("Error creating cookiejar:", err)
 	}
 
 	// set Jar field of Client struct to newly created cookiejar
@@ -31,23 +47,23 @@ func Init() {
 	login()
 
 	// initialize cache, populate cache
-	cached_friends_map = make(map[string]string)
-	load_friend_cache()
+	cachedFriendsMap = make(map[string]string)
+	loadFriendCache()
 
 	// initialize skill test caches, populate caches
-	skill_test_caches = make(map[int]string)
-	err := os.MkdirAll(CACHEDIR, 0755)
-	if err != nil {
+	skillTestCaches = make(map[int]string)
+	if err := os.MkdirAll(CacheDir, 0o755); err != nil {
 		log.Fatal("Error creating cache directory:", err)
 	}
-	load_skill_test_caches()
+	loadSkillTestCaches()
 }
 
+// Run starts the Discord bot session and blocks until an OS interruption signal is received.
 func Run() {
 	// create a Discord session
-	session, session_error := discordgo.New("Bot " + BOTTOKEN)
-	if session_error != nil {
-		log.Fatal("Error creating session:", session_error)
+	session, err := discordgo.New("Bot " + BotToken)
+	if err != nil {
+		log.Fatal("Error creating session:", err)
 	}
 
 	// add an event handler
@@ -55,40 +71,43 @@ func Run() {
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent
 
 	// open session
-	session.Open()
+	if err := session.Open(); err != nil {
+		log.Fatal("Error opening session:", err)
+	}
 	// close session, after function termination
 	defer session.Close()
 
 	// keep bot running until there is an OS interruption (ctrl + C)
 	fmt.Println("Bot running....")
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt)
-	<-c
+	signalChannel := make(chan os.Signal, 1)
+	signal.Notify(signalChannel, os.Interrupt)
+	<-signalChannel
 }
 
 func newMessage(session *discordgo.Session, message *discordgo.MessageCreate) {
 	// prevent bot from responding to its own message
-	if message.Author.ID == session.State.User.ID {
+	if session.State != nil && session.State.User != nil && message.Author.ID == session.State.User.ID {
 		return
 	}
 
 	// parse home URL for cookie checks
-	home_url_object, home_url_object_error := url.Parse(HOMEURL)
-	if home_url_object_error != nil {
-		log.Fatal("Error creating 101weiqi homepage URL object", home_url_object_error)
+	homeURLObject, err := url.Parse(HomeURL)
+	if err != nil {
+		log.Fatal("Error creating 101weiqi homepage URL object", err)
 	}
 
 	// check for an active 101weiqi session
-	cookies := client.Jar.Cookies(home_url_object)
-	session_active := false
+	cookies := client.Jar.Cookies(homeURLObject)
+	sessionActive := false
 	for _, cookie := range cookies {
 		if cookie.Name == "sessionid" {
-			session_active = true
+			sessionActive = true
+			break
 		}
 	}
 
 	// restart 101weiqi session if needed
-	if session_active == false {
+	if !sessionActive {
 		// note when new sessions are needed
 		fmt.Println("new session")
 
@@ -96,16 +115,17 @@ func newMessage(session *discordgo.Session, message *discordgo.MessageCreate) {
 		login()
 
 		// verify 101weiqi login success
-		cookies = client.Jar.Cookies(home_url_object)
-		login_successful := false
+		cookies = client.Jar.Cookies(homeURLObject)
+		loginSuccessful := false
 		for _, cookie := range cookies {
 			if cookie.Name == "sessionid" {
-				login_successful = true
+				loginSuccessful = true
+				break
 			}
 		}
 
 		// if 101weiqi login is unsuccessful, terminate
-		if login_successful == false {
+		if !loginSuccessful {
 			session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
 			log.Fatal(nil)
 		}
@@ -113,10 +133,10 @@ func newMessage(session *discordgo.Session, message *discordgo.MessageCreate) {
 
 	switch {
 	case strings.HasPrefix(message.Content, "!profile"):
-		get_profile_stats(message, session)
+		getProfileStats(message, session)
 	case strings.HasPrefix(message.Content, "!compare"):
-		get_comparison_stats(message, session)
+		getComparisonStats(message, session)
 	case strings.HasPrefix(message.Content, "!help"):
-		session.ChannelMessageSend(message.ChannelID, HELPMESSAGE)
+		session.ChannelMessageSend(message.ChannelID, HelpMessage)
 	}
 }

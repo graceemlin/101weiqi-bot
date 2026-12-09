@@ -2,84 +2,89 @@ package bot
 
 import (
 	"fmt"
-	"github.com/PuerkitoBio/goquery"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/PuerkitoBio/goquery"
 )
 
-var USERNAME, PASSWORD string
+// Username is the 101weiqi account username.
+var Username string
+
+// Password is the 101weiqi account password.
+var Password string
 
 func login() {
 	// GET login page
-	login_get_response, login_get_error := client.Get(LOGINURL)
-	if login_get_error != nil {
-		log.Fatal("Error fetching login page:", login_get_error)
+	response, err := client.Get(LoginURL)
+	if err != nil {
+		log.Fatal("Error fetching login page:", err)
 	}
-	defer login_get_response.Body.Close()
+	defer response.Body.Close()
 
 	// find csrftoken
-	var csrftoken string
-	for _, cookie := range login_get_response.Cookies() {
+	var csrfToken string
+	for _, cookie := range response.Cookies() {
 		if cookie.Name == "csrftoken" {
-			csrftoken = cookie.Value
+			csrfToken = cookie.Value
 		}
 	}
 
-	if csrftoken == "" {
+	if csrfToken == "" {
 		log.Fatal("csrftoken not found on the login page.", nil)
 		return
 	}
 
 	// parse login page HTML
-	login_html, login_html_error := goquery.NewDocumentFromReader(login_get_response.Body)
-	if login_html_error != nil {
-		log.Fatal("Error parsing login HTML:", login_html_error)
+	htmlDocument, err := goquery.NewDocumentFromReader(response.Body)
+	if err != nil {
+		log.Fatal("Error parsing login HTML:", err)
 		return
 	}
 
 	// extract the csrfmiddlewaretoken
-	csrfmiddlewaretoken, found_csrfmiddlewaretoken := login_html.Find("[name=csrfmiddlewaretoken]").Attr("value")
-	if found_csrfmiddlewaretoken == false {
+	csrfMiddlewareToken, found := htmlDocument.Find("[name=csrfmiddlewaretoken]").Attr("value")
+	if !found {
 		log.Fatal("Could not find csrfmiddlewaretoken on login page.")
 		return
 	}
 
 	// create form data for login POST
 	formData := url.Values{
-		"csrfmiddlewaretoken": {csrfmiddlewaretoken},
-		"username":            {USERNAME},
-		"password":            {PASSWORD},
+		"csrfmiddlewaretoken": {csrfMiddlewareToken},
+		"username":            {Username},
+		"password":            {Password},
 	}
 
 	// construct login POST request
-	login_post_request, login_post_request_creation_error := http.NewRequest(http.MethodPost, LOGINWQURL, strings.NewReader(formData.Encode()))
-	if login_post_request_creation_error != nil {
-		log.Fatal("Error creating login POST request:", login_post_request_creation_error)
+	loginRequest, err := http.NewRequest(http.MethodPost, LoginWQURL, strings.NewReader(formData.Encode()))
+	if err != nil {
+		log.Fatal("Error creating login POST request:", err)
 	}
 
-	login_post_request.Header.Set("Accept", "application/json, text/plain, */*")
-	login_post_request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	login_post_request.Header.Set("Origin", "https://www.101weiqi.com")
-	login_post_request.Header.Set("Referer", "https://www.101weiqi.com/login/")
-	login_post_request.Header.Set("X-Requested-With", "XMLHttpRequest")
+	loginRequest.Header.Set("Accept", "application/json, text/plain, */*")
+	loginRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	loginRequest.Header.Set("Origin", "https://www.101weiqi.com")
+	loginRequest.Header.Set("Referer", "https://www.101weiqi.com/login/")
+	loginRequest.Header.Set("X-Requested-With", "XMLHttpRequest")
 
 	// send login POST request
-	login_post_response, login_post_error := client.Do(login_post_request)
-	if login_post_error != nil {
+	loginResponse, err := client.Do(loginRequest)
+	if err != nil {
 		log.Fatal("Login POST request failed.", nil)
 	}
-	defer login_post_response.Body.Close()
+	defer loginResponse.Body.Close()
 
-	login_successful := false
-	for _, cookie := range login_post_response.Cookies() {
+	loginSuccessful := false
+	for _, cookie := range loginResponse.Cookies() {
 		if cookie.Name == "sessionid" {
-			login_successful = true
+			loginSuccessful = true
 		}
 	}
 
-	if login_successful {
+	if loginSuccessful {
 		fmt.Println("Successfully logged in!")
 	} else {
 		log.Fatal("Failed to login. Possible throttle on POSTs from this account.")

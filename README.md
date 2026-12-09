@@ -28,10 +28,11 @@ The bot uses [goquery](https://github.com/PuerkitoBio/goquery) for parsing webpa
    `go mod init 101weiqi-bot`
 4. Download dependencies:\
    `go mod tidy`
-5. Configure main.go:
-    * Credentials: Add your 101weiqi.com username and password.
-    * Discord Bot Token: Add your Discord Bot Token (obtained from the [Discord Developer Portal](https://discord.com/developers/applications)).
-    * Filepath Information: Update filepath information as needed.
+5. Configure `main.go`:
+    * Credentials: Set `bot.Username` and `bot.Password` to your 101weiqi.com account credentials.
+    * Discord Bot Token: Set `bot.BotToken` to your Discord Bot Token (obtained from the [Discord Developer Portal](https://discord.com/developers/applications)).
+    * Filepath Information: Update `bot.CacheDir`, `bot.CacheFile`, and `bot.HistogramFile` as needed.
+    * Help Message: Customize `bot.HelpMessage` if desired (101weiqi endpoint URLs such as `bot.AttentionURL`, `bot.HomeURL`, `bot.LeaderboardURL`, `bot.LoginURL`, and `bot.LoginWQURL` are preconfigured).
 6. Run 101weiqi-bot:\
    `go run main.go`
 
@@ -59,6 +60,7 @@ Currently supported flags:
 ```
 
 ### Changelog 
+ * **2026-12-09** : Refactored the `bot` package for readability and idiomatic Go conventions (camelCase naming, doc comments, grouped imports, `io.ReadAll`, early-return guards), updated `main.go` to match the renamed exported configuration fields (e.g., `BotToken`, `Username`, `Password`, `AttentionURL`), and added safer error/nil handling during Discord session startup, message handling, and cache writes.
  * **2025-11-18** : Unarchived 101weiqi-bot and added support for the updated 101weiqi.com interface.
  * **2025-04-29** : 101weiqi-bot is currently non-functional as its data source, 101weiqi.com, is undergoing significant updates. Suspending development of this project until the 101weiqi.com website reaches operational stability.
  * **2025-02-28** : Merged and adjusted @redreoicy's formatting PR.

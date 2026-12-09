@@ -1,24 +1,24 @@
 package main
 
-import bot "path/to/bot"
+import "101weiqi-bot/bot"
 
 func main() {
-	bot.BOTTOKEN = "$TOKEN"
-	bot.USERNAME = "$USERNAME"
-	bot.PASSWORD = "$PASSWORD"
-	
-	bot.CACHEDIR = "path/to/cachedir"
-	bot.CACHEFILE = "path/to/cachefile.txt"
-	bot.HISTOGRAMFILE = "path/to/histogramfile.png"
-  
-	bot.HELPMESSAGE = "DEFAULT_HELP_MESSAGE"
+	bot.BotToken = "$TOKEN"
+	bot.Username = "$USERNAME"
+	bot.Password = "$PASSWORD"
 
-	bot.ATTIONURL = "https://www.101weiqi.com/attionuser/"
-	bot.HOMEURL = "https://www.101weiqi.com/home/"
-	bot.LEADERBOARDURL = "https://www.101weiqi.com/guan/pop/"
-	bot.LOGINURL = "https://www.101weiqi.com/login/"
-	bot.LOGINWQURL = "https://www.101weiqi.com/wq/login/"
-	
+	bot.CacheDir = "path/to/cachedir"
+	bot.CacheFile = "path/to/cachefile.txt"
+	bot.HistogramFile = "path/to/histogramfile.png"
+
+	bot.HelpMessage = "DEFAULT_HELP_MESSAGE"
+
+	bot.AttentionURL = "https://www.101weiqi.com/attionuser/"
+	bot.HomeURL = "https://www.101weiqi.com/home/"
+	bot.LeaderboardURL = "https://www.101weiqi.com/guan/pop/"
+	bot.LoginURL = "https://www.101weiqi.com/login/"
+	bot.LoginWQURL = "https://www.101weiqi.com/wq/login/"
+
 	bot.Init()
 	bot.Run()
 }

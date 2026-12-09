@@ -2,58 +2,61 @@ package bot
 
 import (
 	"fmt"
-	"github.com/bwmarrin/discordgo"
-	"gonum.org/v1/plot"
-	"gonum.org/v1/plot/plotter"
-	"gonum.org/v1/plot/vg"
 	"image/color"
 	"log"
 	"os"
 	"strconv"
+
+	"github.com/bwmarrin/discordgo"
+	"gonum.org/v1/plot"
+	"gonum.org/v1/plot/plotter"
+	"gonum.org/v1/plot/vg"
 )
 
-type fill_type int
+// FillType defines the color scheme for histogram bars.
+type FillType int
 
 const (
-	standard fill_type = iota
-	winner
-	loser
+	FillStandard FillType = iota
+	FillWinner
+	FillLoser
 )
 
-var HISTOGRAMFILE string
+// HistogramFile is the file path for histogram plot output.
+var HistogramFile string
 
-func graph_create(stat_array *[23]Statistic, user string, curr_fill fill_type) {
+func graphCreate(statArray *[23]Statistic, username string, fillType FillType) {
 	// extract relevant values from the array of Statistics
-	completion_times := make(plotter.Values, 22)
-	for pop := 1; pop <= 22; pop++ {
-		level_time, level_time_error := strconv.Atoi(stat_array[pop].Time)
-		if level_time_error != nil {
+	completionTimes := make(plotter.Values, 22)
+	for popLevel := 1; popLevel <= 22; popLevel++ {
+		levelTime, err := strconv.Atoi(statArray[popLevel].Time)
+		if err != nil {
 			continue
 		}
-		completion_times[pop-1] = float64(level_time)
+		completionTimes[popLevel-1] = float64(levelTime)
 	}
 
 	// construct histogram from completion time data
 	histogram := plot.New()
-	bars, bar_creation_error := plotter.NewBarChart(completion_times, 10)
-	if bar_creation_error != nil {
-		log.Fatal(bar_creation_error)
+	bars, err := plotter.NewBarChart(completionTimes, 10)
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	// bar color handling
-	switch curr_fill {
-	case standard:
+	switch fillType {
+	case FillStandard:
 		bars.Color = color.RGBA{B: 128, A: 255}
-	case winner:
+	case FillWinner:
 		bars.Color = color.RGBA{G: 128, A: 255}
-	case loser:
+	case FillLoser:
 		bars.Color = color.RGBA{R: 128, A: 255}
 	}
 
 	histogram.Add(bars)
 
 	// label histogram
-	histogram.Title.Text = "Skill Test Histogram: " + user
+	histogram.Title.Text = "Skill Test Histogram: " + username
 	histogram.X.Label.Text = "Skill Test Level"
 	histogram.Y.Label.Text = "Completion Time"
 
@@ -61,46 +64,47 @@ func graph_create(stat_array *[23]Statistic, user string, curr_fill fill_type) {
 	histogram.Title.Padding = vg.Points(30)
 
 	// label the x-axis
-	histogram.X.Tick.Marker = plot.TickerFunc(func(min float64, max float64) []plot.Tick {
-		x_ticks := make([]plot.Tick, 22)
-		for pop := 1; pop <= 22; pop++ {
-			label := fmt.Sprintf("%s", pop_to_level(pop))
-			x_ticks[pop-1] = plot.Tick{Value: float64(pop - 1), Label: label}
+	histogram.X.Tick.Marker = plot.TickerFunc(func(min, max float64) []plot.Tick {
+		ticks := make([]plot.Tick, 22)
+		for popLevel := 1; popLevel <= 22; popLevel++ {
+			ticks[popLevel-1] = plot.Tick{
+				Value: float64(popLevel - 1),
+				Label: popToLevel(popLevel),
+			}
 		}
-
-		return x_ticks
+		return ticks
 	})
 
-	histogram.Y.Tick.Marker = plot.TickerFunc(func(min float64, max float64) []plot.Tick {
-		var y_ticks []plot.Tick
+	histogram.Y.Tick.Marker = plot.TickerFunc(func(min, max float64) []plot.Tick {
+		var ticks []plot.Tick
 		for seconds := min; seconds <= max; seconds += 45 {
-			y_ticks = append(y_ticks, plot.Tick{Value: float64(seconds), Label: fmt.Sprintf("%ds", int(seconds))})
+			ticks = append(ticks, plot.Tick{
+				Value: float64(seconds),
+				Label: fmt.Sprintf("%ds", int(seconds)),
+			})
 		}
-
-		return y_ticks
+		return ticks
 	})
 
 	// rotate x-axis labels
 	histogram.X.Tick.Label.Rotation = -45
 
 	// save the plot to a file
-	save_err := histogram.Save(6*vg.Inch, 4*vg.Inch, HISTOGRAMFILE)
-	if save_err != nil {
-		log.Fatal(save_err)
+	if err := histogram.Save(6*vg.Inch, 4*vg.Inch, HistogramFile); err != nil {
+		log.Fatal(err)
 	}
 }
 
-func graph_print(user string, message *discordgo.MessageCreate, session *discordgo.Session) {
+func graphPrint(username string, message *discordgo.MessageCreate, session *discordgo.Session) {
 	// open histogram image
-	graph_file, graph_file_open_error := os.Open(HISTOGRAMFILE)
-	if graph_file_open_error != nil {
-		log.Fatal("Error opening histogram image:", graph_file_open_error)
+	imageFile, err := os.Open(HistogramFile)
+	if err != nil {
+		log.Fatal("Error opening histogram image:", err)
 	}
-	defer graph_file.Close()
+	defer imageFile.Close()
 
 	// send the image to the output channel
-	_, print_error := session.ChannelFileSend(message.ChannelID, HISTOGRAMFILE, graph_file)
-	if print_error != nil {
-		log.Fatal("Error sending histogram image:", print_error)
+	if _, err := session.ChannelFileSend(message.ChannelID, HistogramFile, imageFile); err != nil {
+		log.Fatal("Error sending histogram image:", err)
 	}
 }
