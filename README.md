@@ -25,9 +25,9 @@ The bot uses [goquery](https://github.com/PuerkitoBio/goquery) for parsing webpa
 Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot application.
 
 1. Create a Discord bot in the [Discord Developer Portal](https://discord.com/developers/applications):
-   - Copy your **Bot Token**.
-   - Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent** (required on startup).
-   - Invite the bot to your server via **OAuth2 → URL Generator** (`bot` scope) with **View Channels**, **Send Messages**, and **Attach Files** (for `-g` charts) permissions.
+   - Copy your Bot Token.
+   - Under Bot → Privileged Gateway Intents, enable Message Content Intent (required on startup).
+   - Invite the bot to your server via OAuth2 → URL Generator (`bot` scope) with View Channels, Send Messages, and Attach Files (for `-g` charts) permissions.
 2. Clone the repository and install dependencies:
    ```sh
    git clone https://github.com/graceemlin/101weiqi-bot
@@ -47,9 +47,9 @@ Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot app
 
 ## Usage
 
-- **`!profile <user> [-ftg]`** — Displays a user's skill test results across all levels (15K–7D) along with highest level passed, perfect scores, and global leaderboard placements. Cannot be used on the bot's own 101weiqi account.
-- **`!compare <user1> <user2> [-ftg]`** — Compares two users side-by-side with Discord `diff` highlighting, head-to-head results (wins, losses, ties, no contest), and summary statistics.
-- **`!help`** — Displays the configured help message.
+- `!profile <user> [-ftg]` — Displays a user's skill test results across all levels (15K–7D) along with highest level passed, perfect scores, and global leaderboard placements. Cannot be used on the bot's own 101weiqi account.
+- `!compare <user1> <user2> [-ftg]` — Compares two users side-by-side with Discord `diff` highlighting, head-to-head results (wins, losses, ties, no contest), and summary statistics.
+- `!help` — Displays the configured help message.
 
 ### Flags
 
