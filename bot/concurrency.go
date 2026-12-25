@@ -112,42 +112,67 @@ func (b *Bot) leaderboardURLFor(popLevel int) string {
 }
 
 func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error) {
+	var cachedTexts [numSkillTestLevels + 1]string
+	var found [numSkillTestLevels + 1]bool
+	missing := numSkillTestLevels
+
+	if cached {
+		// Read all cached levels under one RLock.
+		b.skillTestCacheMu.RLock()
+		for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
+			if text, ok := b.skillTestCaches[popLevel]; ok {
+				cachedTexts[popLevel] = text
+				found[popLevel] = true
+				missing--
+			}
+		}
+		b.skillTestCacheMu.RUnlock()
+
+		if missing == 0 {
+			leaderboards := make(map[int]string, numSkillTestLevels)
+			for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
+				leaderboards[popLevel] = cachedTexts[popLevel]
+			}
+			return leaderboards, nil
+		}
+	}
+
 	var waitGroup sync.WaitGroup
-	leaderboards := make(map[int]string, numSkillTestLevels)
-	errs := make([]error, numSkillTestLevels+1)
-	var leaderboardMutex sync.Mutex
+	var fetched [numSkillTestLevels + 1]string
+	var errs [numSkillTestLevels + 1]error
 
 	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
-		// track the number of goroutines
+		if found[popLevel] {
+			continue
+		}
 		waitGroup.Add(1)
-
-		// pass current pop to a goroutine
 		go func(popLevel int) {
-			// track the number of goroutines
 			defer waitGroup.Done()
 
-			// fetch leaderboard text
+			// Pass cached so a parallel cache write can still satisfy this level.
 			leaderboardText, err := b.fetchLeaderboard(cached, popLevel)
 			if err != nil {
 				errs[popLevel] = fmt.Errorf("pop level %d: %w", popLevel, err)
 				return
 			}
-
-			// protect map access with mutex
-			leaderboardMutex.Lock()
-			leaderboards[popLevel] = leaderboardText
-			leaderboardMutex.Unlock()
+			fetched[popLevel] = leaderboardText
 		}(popLevel)
 	}
 
-	// wait until all goroutines in the wait group finish
 	waitGroup.Wait()
 
-	if err := errors.Join(errs...); err != nil {
+	if err := errors.Join(errs[1:]...); err != nil {
 		return nil, err
 	}
 
-	// return the populated leaderboard map
+	leaderboards := make(map[int]string, numSkillTestLevels)
+	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
+		if found[popLevel] {
+			leaderboards[popLevel] = cachedTexts[popLevel]
+		} else {
+			leaderboards[popLevel] = fetched[popLevel]
+		}
+	}
 	return leaderboards, nil
 }
 
