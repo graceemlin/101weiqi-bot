@@ -38,6 +38,7 @@ func loadConfig(getenv func(string) string) (bot.Config, error) {
 	cfg.BotToken = botToken
 	cfg.Username = username
 	cfg.Password = password
+	cfg.AllowDeferredLogin = true
 
 	return cfg, nil
 }

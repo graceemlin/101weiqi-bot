@@ -9,6 +9,23 @@ import (
 	"strings"
 )
 
+// responseChainCookie reads a non-empty cookie from HTTP responses in this
+// request chain and never falls back to the client cookie jar.
+func responseChainCookie(resp *http.Response, name string) *http.Cookie {
+	for cur := resp; cur != nil; {
+		for _, cookie := range cur.Cookies() {
+			if cookie.Name == name && cookie.Value != "" {
+				return cookie
+			}
+		}
+		if cur.Request == nil {
+			break
+		}
+		cur = cur.Request.Response
+	}
+	return nil
+}
+
 const (
 	maxErrorDrainBytes      = 64 << 10
 	maxLoginBodyBytes       = 4 << 20

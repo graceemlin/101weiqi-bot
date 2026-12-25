@@ -33,9 +33,11 @@ const (
 	defaultLoginWQURL     = "https://www.101weiqi.com/wq/login/"
 	defaultProfileURL     = "https://www.101weiqi.com/u/"
 
-	defaultHTTPTimeout    = 30 * time.Second
-	defaultRetryBaseDelay = 100 * time.Millisecond
-	defaultRetryMaxDelay  = 2 * time.Second
+	defaultHTTPTimeout           = 30 * time.Second
+	defaultRetryBaseDelay        = 100 * time.Millisecond
+	defaultRetryMaxDelay         = 2 * time.Second
+	defaultLoginFailureBaseDelay = 1 * time.Minute
+	defaultLoginFailureMaxDelay  = 5 * time.Minute
 )
 
 // Config holds configuration for a 101weiqi Discord bot instance.
@@ -81,6 +83,15 @@ type Config struct {
 	// Zero uses the default (2s).
 	RetryMaxDelay time.Duration
 
+	// LoginFailureBaseDelay sets the initial cooldown after a failed login.
+	// Zero uses the default (1m).
+	LoginFailureBaseDelay time.Duration
+	// LoginFailureMaxDelay caps the exponential cooldown after repeated login failures.
+	// Zero uses the default (5m).
+	LoginFailureMaxDelay time.Duration
+	// AllowDeferredLogin logs an initial login failure in Init instead of returning an error.
+	AllowDeferredLogin bool
+
 	// HTTPTimeout is the timeout applied to HTTP requests when HTTPClient is nil.
 	// Zero uses the default (30s).
 	HTTPTimeout time.Duration
@@ -93,19 +104,21 @@ type Config struct {
 // local cache paths, help text, and retry/timeout defaults.
 func DefaultConfig() Config {
 	return Config{
-		CacheDir:       defaultCacheDir,
-		CacheFile:      defaultCacheFile,
-		HistogramFile:  defaultHistogramFile,
-		HelpMessage:    defaultHelpMessage,
-		AttentionURL:   defaultAttentionURL,
-		HomeURL:        defaultHomeURL,
-		LeaderboardURL: defaultLeaderboardURL,
-		LoginURL:       defaultLoginURL,
-		LoginWQURL:     defaultLoginWQURL,
-		ProfileURL:     defaultProfileURL,
-		RetryBaseDelay: defaultRetryBaseDelay,
-		RetryMaxDelay:  defaultRetryMaxDelay,
-		HTTPTimeout:    defaultHTTPTimeout,
+		CacheDir:              defaultCacheDir,
+		CacheFile:             defaultCacheFile,
+		HistogramFile:         defaultHistogramFile,
+		HelpMessage:           defaultHelpMessage,
+		AttentionURL:          defaultAttentionURL,
+		HomeURL:               defaultHomeURL,
+		LeaderboardURL:        defaultLeaderboardURL,
+		LoginURL:              defaultLoginURL,
+		LoginWQURL:            defaultLoginWQURL,
+		ProfileURL:            defaultProfileURL,
+		RetryBaseDelay:        defaultRetryBaseDelay,
+		RetryMaxDelay:         defaultRetryMaxDelay,
+		LoginFailureBaseDelay: defaultLoginFailureBaseDelay,
+		LoginFailureMaxDelay:  defaultLoginFailureMaxDelay,
+		HTTPTimeout:           defaultHTTPTimeout,
 	}
 }
 
@@ -118,6 +131,12 @@ func (c Config) withDefaults() (Config, error) {
 	}
 	if c.RetryMaxDelay < 0 {
 		return Config{}, fmt.Errorf("RetryMaxDelay must be non-negative, got %v", c.RetryMaxDelay)
+	}
+	if c.LoginFailureBaseDelay < 0 {
+		return Config{}, fmt.Errorf("LoginFailureBaseDelay must be non-negative, got %v", c.LoginFailureBaseDelay)
+	}
+	if c.LoginFailureMaxDelay < 0 {
+		return Config{}, fmt.Errorf("LoginFailureMaxDelay must be non-negative, got %v", c.LoginFailureMaxDelay)
 	}
 
 	if c.AttentionURL == "" {
@@ -150,6 +169,15 @@ func (c Config) withDefaults() (Config, error) {
 	if c.RetryMaxDelay < c.RetryBaseDelay {
 		c.RetryMaxDelay = c.RetryBaseDelay
 	}
+	if c.LoginFailureMaxDelay == 0 {
+		c.LoginFailureMaxDelay = defaultLoginFailureMaxDelay
+	}
+	if c.LoginFailureBaseDelay == 0 {
+		c.LoginFailureBaseDelay = min(defaultLoginFailureBaseDelay, c.LoginFailureMaxDelay)
+	}
+	if c.LoginFailureMaxDelay < c.LoginFailureBaseDelay {
+		c.LoginFailureMaxDelay = c.LoginFailureBaseDelay
+	}
 
 	return c, nil
 }
@@ -164,7 +192,9 @@ type Bot struct {
 	cfg    Config
 	client *http.Client
 
-	loginMu sync.Mutex
+	loginMu           sync.Mutex
+	loginFailures     int
+	loginBlockedUntil time.Time
 
 	// Acquire friendWriteMu before friendCacheMu.
 	friendWriteMu sync.Mutex
@@ -233,7 +263,10 @@ func New(cfg Config) (*Bot, error) {
 func (b *Bot) Init() error {
 	// initial 101weiqi login
 	if err := b.login(); err != nil {
-		return fmt.Errorf("initial 101weiqi login: %w", err)
+		if !b.cfg.AllowDeferredLogin {
+			return fmt.Errorf("initial 101weiqi login: %w", err)
+		}
+		log.Printf("Warning: initial 101weiqi login failed; retrying on demand: %v", err)
 	}
 
 	// initialize cache, populate cache
@@ -293,16 +326,43 @@ func (b *Bot) Run() error {
 	return nil
 }
 
+func (b *Bot) currentTime() time.Time {
+	if b.now != nil {
+		return b.now()
+	}
+	return time.Now()
+}
+
 func (b *Bot) hasSessionCookie(homeURL *url.URL) bool {
 	if b.client == nil || b.client.Jar == nil {
 		return false
 	}
 	for _, cookie := range b.client.Jar.Cookies(homeURL) {
-		if cookie.Name == "sessionid" {
+		if cookie.Name == "sessionid" && cookie.Value != "" {
 			return true
 		}
 	}
 	return false
+}
+
+func (b *Bot) loginFailureCooldown(failures int) time.Duration {
+	base := b.cfg.LoginFailureBaseDelay
+	maxDelay := b.cfg.LoginFailureMaxDelay
+	if base <= 0 || maxDelay <= 0 {
+		return 0
+	}
+	delay := base
+	for i := 1; i < failures; i++ {
+		if delay > maxDelay/2 {
+			delay = maxDelay
+			break
+		}
+		delay *= 2
+	}
+	if delay > maxDelay {
+		return maxDelay
+	}
+	return delay
 }
 
 func (b *Bot) ensureSession() error {
@@ -329,7 +389,7 @@ func (b *Bot) ensureSession() error {
 	// note when new sessions are needed
 	log.Println("101weiqi session expired; starting new session")
 
-	if err := b.login(); err != nil {
+	if err := b.loginLocked(); err != nil {
 		return err
 	}
 
