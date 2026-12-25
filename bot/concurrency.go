@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -111,6 +112,48 @@ func (b *Bot) leaderboardURLFor(popLevel int) string {
 	return base + strconv.Itoa(popLevel) + "/"
 }
 
+func (b *Bot) sleepContext(ctx context.Context, delay time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if delay <= 0 {
+		return nil
+	}
+	if b.sleep != nil {
+		b.sleep(delay)
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	select {
+	case <-timer.C:
+		return ctx.Err()
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	}
+}
+
+func joinLeaderboardErrors(errs []error) error {
+	var rootErrs []error
+	hasErr := false
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		hasErr = true
+		if !errors.Is(err, context.Canceled) {
+			rootErrs = append(rootErrs, err)
+		}
+	}
+	if !hasErr {
+		return nil
+	}
+	if len(rootErrs) > 0 {
+		return errors.Join(rootErrs...)
+	}
+	return errors.Join(errs...)
+}
+
 func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error) {
 	var cachedTexts [numSkillTestLevels + 1]string
 	var found [numSkillTestLevels + 1]bool
@@ -137,6 +180,9 @@ func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error
 		}
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	var waitGroup sync.WaitGroup
 	var fetched [numSkillTestLevels + 1]string
 	var errs [numSkillTestLevels + 1]error
@@ -150,9 +196,10 @@ func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error
 			defer waitGroup.Done()
 
 			// Pass cached so a parallel cache write can still satisfy this level.
-			leaderboardText, err := b.fetchLeaderboard(cached, popLevel)
+			leaderboardText, err := b.fetchLeaderboardContext(ctx, cached, popLevel)
 			if err != nil {
 				errs[popLevel] = fmt.Errorf("pop level %d: %w", popLevel, err)
+				cancel()
 				return
 			}
 			fetched[popLevel] = leaderboardText
@@ -161,7 +208,7 @@ func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error
 
 	waitGroup.Wait()
 
-	if err := errors.Join(errs[1:]...); err != nil {
+	if err := joinLeaderboardErrors(errs[1:]); err != nil {
 		return nil, err
 	}
 
@@ -177,6 +224,10 @@ func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error
 }
 
 func (b *Bot) fetchLeaderboard(cached bool, popLevel int) (string, error) {
+	return b.fetchLeaderboardContext(context.Background(), cached, popLevel)
+}
+
+func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel int) (string, error) {
 	// check if a local copy of the leaderboard exists
 	if cached {
 		if cachedText, found := b.getLocalLeaderboard(popLevel); found {
@@ -197,20 +248,31 @@ func (b *Bot) fetchLeaderboard(cached bool, popLevel int) (string, error) {
 	var nextRetryAfter time.Duration
 
 	for attempt := 0; attempt <= maxLeaderboardRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("fetching pop URL %s: %w", popURL, err)
+		}
 		if attempt > 0 {
 			delay := b.leaderboardRetryDelay(attempt, nextRetryAfter)
 			log.Printf("retrying %s in %v (attempt %d/%d)", popURL, delay.Round(time.Millisecond), attempt, maxLeaderboardRetries)
-			if delay > 0 && b.sleep != nil {
-				b.sleep(delay)
+			if err := b.sleepContext(ctx, delay); err != nil {
+				return "", fmt.Errorf("fetching pop URL %s: %w", popURL, err)
 			}
 		}
 		nextRetryAfter = 0
 
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, popURL, nil)
+		if err != nil {
+			return "", fmt.Errorf("creating request for pop URL %s: %w", popURL, err)
+		}
+
 		// GET pop URL
-		response, err := b.client.Get(popURL)
+		response, err := b.client.Do(req)
 		if err != nil {
 			if response != nil && response.Body != nil {
 				response.Body.Close()
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", fmt.Errorf("fetching pop URL %s: %w", popURL, ctxErr)
 			}
 			lastErr = err
 			continue
@@ -232,6 +294,9 @@ func (b *Bot) fetchLeaderboard(cached bool, popLevel int) (string, error) {
 			if !isRetryableStatus(response.StatusCode) {
 				return "", fmt.Errorf("fetching pop URL %s returned status %d %s", popURL, lastStatus, lastStatusText)
 			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", fmt.Errorf("fetching pop URL %s: %w", popURL, ctxErr)
+			}
 			nextRetryAfter = retryAfter
 			continue
 		}
@@ -240,6 +305,9 @@ func (b *Bot) fetchLeaderboard(cached bool, popLevel int) (string, error) {
 		responseBody, readErr := io.ReadAll(response.Body)
 		response.Body.Close()
 		if readErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return "", fmt.Errorf("reading pop URL %s response body: %w", popURL, ctxErr)
+			}
 			return "", fmt.Errorf("reading pop URL %s response body: %w", popURL, readErr)
 		}
 
