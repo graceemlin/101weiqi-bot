@@ -224,7 +224,6 @@ func New(cfg Config) (*Bot, error) {
 		client:          httpClient,
 		cachedFriends:   make(map[string]string),
 		skillTestCaches: make(map[int]string),
-		sleep:           time.Sleep,
 		now:             time.Now,
 		randFloat64:     rand.Float64,
 	}, nil
