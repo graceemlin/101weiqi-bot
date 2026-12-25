@@ -1,8 +1,9 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
-	"log"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,39 +17,39 @@ var Username string
 // Password is the 101weiqi account password.
 var Password string
 
-func login() {
+func login() error {
+	if client == nil {
+		return errors.New("HTTP client is not initialized")
+	}
+
 	// GET login page
 	response, err := client.Get(LoginURL)
 	if err != nil {
-		log.Fatal("Error fetching login page:", err)
+		return fmt.Errorf("fetching login page: %w", err)
 	}
 	defer response.Body.Close()
 
-	// find csrftoken
-	var csrfToken string
-	for _, cookie := range response.Cookies() {
-		if cookie.Name == "csrftoken" {
-			csrfToken = cookie.Value
-		}
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, response.Body)
+		return fmt.Errorf("login page returned status %d %s", response.StatusCode, response.Status)
 	}
 
+	// find csrftoken
+	csrfToken := findCookieValue(response, "csrftoken")
 	if csrfToken == "" {
-		log.Fatal("csrftoken not found on the login page.", nil)
-		return
+		return errors.New("csrftoken not found on the login page")
 	}
 
 	// parse login page HTML
 	htmlDocument, err := goquery.NewDocumentFromReader(response.Body)
 	if err != nil {
-		log.Fatal("Error parsing login HTML:", err)
-		return
+		return fmt.Errorf("parsing login HTML: %w", err)
 	}
 
 	// extract the csrfmiddlewaretoken
 	csrfMiddlewareToken, found := htmlDocument.Find("[name=csrfmiddlewaretoken]").Attr("value")
 	if !found {
-		log.Fatal("Could not find csrfmiddlewaretoken on login page.")
-		return
+		return errors.New("could not find csrfmiddlewaretoken on login page")
 	}
 
 	// create form data for login POST
@@ -61,7 +62,7 @@ func login() {
 	// construct login POST request
 	loginRequest, err := http.NewRequest(http.MethodPost, LoginWQURL, strings.NewReader(formData.Encode()))
 	if err != nil {
-		log.Fatal("Error creating login POST request:", err)
+		return fmt.Errorf("creating login POST request: %w", err)
 	}
 
 	loginRequest.Header.Set("Accept", "application/json, text/plain, */*")
@@ -73,20 +74,15 @@ func login() {
 	// send login POST request
 	loginResponse, err := client.Do(loginRequest)
 	if err != nil {
-		log.Fatal("Login POST request failed.", nil)
+		return fmt.Errorf("login POST request failed: %w", err)
 	}
 	defer loginResponse.Body.Close()
+	_, _ = io.Copy(io.Discard, loginResponse.Body)
 
-	loginSuccessful := false
-	for _, cookie := range loginResponse.Cookies() {
-		if cookie.Name == "sessionid" {
-			loginSuccessful = true
-		}
+	if findCookieValue(loginResponse, "sessionid") == "" {
+		return errors.New("failed to login: sessionid cookie not received (possible throttle on POSTs from this account)")
 	}
 
-	if loginSuccessful {
-		fmt.Println("Successfully logged in!")
-	} else {
-		log.Fatal("Failed to login. Possible throttle on POSTs from this account.")
-	}
+	fmt.Println("Successfully logged in!")
+	return nil
 }

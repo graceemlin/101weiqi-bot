@@ -3,9 +3,10 @@ package bot
 import (
 	"fmt"
 	"image/color"
-	"log"
 	"os"
+	"path/filepath"
 	"strconv"
+	"sync"
 
 	"github.com/bwmarrin/discordgo"
 	"gonum.org/v1/plot"
@@ -25,10 +26,12 @@ const (
 // HistogramFile is the file path for histogram plot output.
 var HistogramFile string
 
-func graphCreate(statArray *[23]Statistic, username string, fillType FillType) {
+var graphMu sync.Mutex
+
+func graphCreate(statArray *[23]Statistic, username string, fillType FillType) error {
 	// extract relevant values from the array of Statistics
-	completionTimes := make(plotter.Values, 22)
-	for popLevel := 1; popLevel <= 22; popLevel++ {
+	completionTimes := make(plotter.Values, numSkillTestLevels)
+	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
 		levelTime, err := strconv.Atoi(statArray[popLevel].Time)
 		if err != nil {
 			continue
@@ -40,7 +43,7 @@ func graphCreate(statArray *[23]Statistic, username string, fillType FillType) {
 	histogram := plot.New()
 	bars, err := plotter.NewBarChart(completionTimes, 10)
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("creating histogram bar chart: %w", err)
 	}
 
 	// bar color handling
@@ -65,8 +68,8 @@ func graphCreate(statArray *[23]Statistic, username string, fillType FillType) {
 
 	// label the x-axis
 	histogram.X.Tick.Marker = plot.TickerFunc(func(min, max float64) []plot.Tick {
-		ticks := make([]plot.Tick, 22)
-		for popLevel := 1; popLevel <= 22; popLevel++ {
+		ticks := make([]plot.Tick, numSkillTestLevels)
+		for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
 			ticks[popLevel-1] = plot.Tick{
 				Value: float64(popLevel - 1),
 				Label: popToLevel(popLevel),
@@ -89,22 +92,42 @@ func graphCreate(statArray *[23]Statistic, username string, fillType FillType) {
 	// rotate x-axis labels
 	histogram.X.Tick.Label.Rotation = -45
 
+	if dir := filepath.Dir(HistogramFile); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("creating histogram directory: %w", err)
+		}
+	}
+
 	// save the plot to a file
 	if err := histogram.Save(6*vg.Inch, 4*vg.Inch, HistogramFile); err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("saving histogram plot: %w", err)
 	}
+
+	return nil
 }
 
-func graphPrint(username string, message *discordgo.MessageCreate, session *discordgo.Session) {
+func graphPrint(message *discordgo.MessageCreate, session *discordgo.Session) error {
 	// open histogram image
 	imageFile, err := os.Open(HistogramFile)
 	if err != nil {
-		log.Fatal("Error opening histogram image:", err)
+		return fmt.Errorf("opening histogram image: %w", err)
 	}
 	defer imageFile.Close()
 
 	// send the image to the output channel
 	if _, err := session.ChannelFileSend(message.ChannelID, HistogramFile, imageFile); err != nil {
-		log.Fatal("Error sending histogram image:", err)
+		return fmt.Errorf("sending histogram image: %w", err)
 	}
+
+	return nil
+}
+
+func createAndSendGraph(statArray *[23]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session *discordgo.Session) error {
+	graphMu.Lock()
+	defer graphMu.Unlock()
+
+	if err := graphCreate(statArray, username, fillType); err != nil {
+		return err
+	}
+	return graphPrint(message, session)
 }

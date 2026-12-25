@@ -1,0 +1,11 @@
+# Runtime caches and generated artifacts
+cache/
+
+# Local environment overrides
+.env
+
+# Compiled binaries
+/101weiqi-bot
+*.exe
+*.test
+*.out

@@ -28,21 +28,28 @@ Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot app
    - Copy your Bot Token.
    - Under Bot → Privileged Gateway Intents, enable Message Content Intent (required on startup).
    - Invite the bot to your server via OAuth2 → URL Generator (`bot` scope) with View Channels, Send Messages, and Attach Files (for `-g` charts) permissions.
-2. Clone the repository and install dependencies:
+2. Clone the repository and download dependencies:
    ```sh
    git clone https://github.com/graceemlin/101weiqi-bot
    cd 101weiqi-bot
-   go mod init 101weiqi-bot
-   go mod tidy
+   go mod download
    ```
-3. Configure `main.go`:
-   - **Discord Bot Token:** Set `bot.BotToken`.
-   - **101weiqi Credentials:** Set `bot.Username` and `bot.Password`. A dedicated 101weiqi account is recommended — the bot automatically friends queried users to fetch non-Top-100 results and disallows looking up `bot.Username` itself.
-   - **Cache & Output Paths (optional):** Defaults to `bot.CacheDir = "cache"` (auto-created for leaderboard caches), `bot.CacheFile = "cache/friends.txt"` (friend ID cache), and `bot.HistogramFile = "cache/histogram.png"` (temporary PNG for `-g`). If you point `CacheFile` or `HistogramFile` elsewhere, ensure its parent directory exists.
-   - **Help Message & URLs (optional):** Customize `bot.HelpMessage` if desired; 101weiqi URLs (`bot.AttentionURL`, `bot.HomeURL`, `bot.LeaderboardURL`, `bot.LoginURL`, `bot.LoginWQURL`) are preconfigured.
+3. Set the required environment variables:
+   ```sh
+   export DISCORD_BOT_TOKEN="your-discord-bot-token"
+   export WEIQI_USERNAME="your-101weiqi-username"
+   export WEIQI_PASSWORD="your-101weiqi-password"
+   ```
+   - **Dedicated 101weiqi Account (recommended):** The bot automatically friends queried users to fetch non-Top-100 results and disallows looking up `WEIQI_USERNAME` itself.
+   - **Cache & Output Paths (optional):** Configured in `main.go` with defaults `bot.CacheDir = "cache"`, `bot.CacheFile = "cache/friends.txt"`, and `bot.HistogramFile = "cache/histogram.png"` (parent directories are created automatically).
+   - **Help Message & URLs (optional):** Customize `bot.HelpMessage` in `main.go` if desired; 101weiqi URLs (`bot.AttentionURL`, `bot.HomeURL`, `bot.LeaderboardURL`, `bot.LoginURL`, `bot.LoginWQURL`, `bot.ProfileURL`) are preconfigured.
 4. Run the bot:
    ```sh
-   go run main.go
+   go run .
+   ```
+5. Run the unit tests:
+   ```sh
+   go test -race ./...
    ```
 
 ## Usage
@@ -63,6 +70,7 @@ Combine multiple flags into a single token (for example, `-fg` or `-ftg`):
 
 ## Changelog
 
+- **2026-12-24:** Committed `go.mod`/`go.sum`, moved credentials to environment variables (`DISCORD_BOT_TOKEN`, `WEIQI_USERNAME`, `WEIQI_PASSWORD`), replaced `log.Fatal` crashes in `bot` goroutines/handlers with error returns, closed retry HTTP response bodies, added mutex protection for caches, and added unit tests.
 - **2026-12-09:** Refactored the `bot` package to idiomatic Go, improved startup/cache error handling, updated `main.go` defaults, and refreshed the README.
 - **2025-11-18:** Unarchived 101weiqi-bot and added support for the updated 101weiqi.com interface.
 - **2025-04-29:** 101weiqi-bot is currently non-functional as its data source, 101weiqi.com, is undergoing significant updates. Suspending development of this project until the 101weiqi.com website reaches operational stability.

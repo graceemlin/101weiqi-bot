@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -9,6 +10,9 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -27,43 +31,59 @@ var (
 	// HelpMessage is the text sent in response to !help.
 	HelpMessage string
 
-	client *http.Client
+	client  *http.Client
+	loginMu sync.Mutex
 )
 
 // Init initializes the HTTP client with a cookie jar, logs in to 101weiqi, and loads caches.
-func Init() {
+func Init() error {
 	// create a cookiejar to store cookies
 	jar, err := cookiejar.New(nil)
 	if err != nil {
-		log.Fatal("Error creating cookiejar:", err)
+		return fmt.Errorf("creating cookiejar: %w", err)
 	}
 
 	// set Jar field of Client struct to newly created cookiejar
 	client = &http.Client{
-		Jar: jar,
+		Jar:     jar,
+		Timeout: 30 * time.Second,
 	}
 
 	// initial 101weiqi login
-	login()
+	if err := login(); err != nil {
+		return fmt.Errorf("initial 101weiqi login: %w", err)
+	}
 
 	// initialize cache, populate cache
+	friendCacheMu.Lock()
 	cachedFriendsMap = make(map[string]string)
-	loadFriendCache()
+	friendCacheMu.Unlock()
+	if err := loadFriendCache(); err != nil {
+		return fmt.Errorf("loading friend cache: %w", err)
+	}
 
 	// initialize skill test caches, populate caches
+	skillTestCacheMu.Lock()
 	skillTestCaches = make(map[int]string)
-	if err := os.MkdirAll(CacheDir, 0o755); err != nil {
-		log.Fatal("Error creating cache directory:", err)
+	skillTestCacheMu.Unlock()
+	if CacheDir != "" {
+		if err := os.MkdirAll(CacheDir, 0o755); err != nil {
+			return fmt.Errorf("creating cache directory: %w", err)
+		}
 	}
-	loadSkillTestCaches()
+	if err := loadSkillTestCaches(); err != nil {
+		return fmt.Errorf("loading skill test caches: %w", err)
+	}
+
+	return nil
 }
 
 // Run starts the Discord bot session and blocks until an OS interruption signal is received.
-func Run() {
+func Run() error {
 	// create a Discord session
 	session, err := discordgo.New("Bot " + BotToken)
 	if err != nil {
-		log.Fatal("Error creating session:", err)
+		return fmt.Errorf("creating Discord session: %w", err)
 	}
 
 	// add an event handler
@@ -72,71 +92,101 @@ func Run() {
 
 	// open session
 	if err := session.Open(); err != nil {
-		log.Fatal("Error opening session:", err)
+		return fmt.Errorf("opening Discord session: %w", err)
 	}
 	// close session, after function termination
 	defer session.Close()
 
-	// keep bot running until there is an OS interruption (ctrl + C)
+	// keep bot running until there is an OS interruption (ctrl + C or SIGTERM)
 	fmt.Println("Bot running....")
 	signalChannel := make(chan os.Signal, 1)
-	signal.Notify(signalChannel, os.Interrupt)
+	signal.Notify(signalChannel, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signalChannel)
 	<-signalChannel
+
+	return nil
+}
+
+func hasSessionCookie(homeURL *url.URL) bool {
+	if client == nil || client.Jar == nil {
+		return false
+	}
+	for _, cookie := range client.Jar.Cookies(homeURL) {
+		if cookie.Name == "sessionid" {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureSession() error {
+	homeURLObject, err := url.Parse(HomeURL)
+	if err != nil {
+		return fmt.Errorf("parsing 101weiqi homepage URL: %w", err)
+	}
+
+	if hasSessionCookie(homeURLObject) {
+		return nil
+	}
+
+	loginMu.Lock()
+	defer loginMu.Unlock()
+
+	if hasSessionCookie(homeURLObject) {
+		return nil
+	}
+
+	// note when new sessions are needed
+	log.Println("101weiqi session expired; starting new session")
+
+	if err := login(); err != nil {
+		return err
+	}
+
+	if !hasSessionCookie(homeURLObject) {
+		return errors.New("sessionid cookie not present after login")
+	}
+
+	return nil
 }
 
 func newMessage(session *discordgo.Session, message *discordgo.MessageCreate) {
-	// prevent bot from responding to its own message
-	if session.State != nil && session.State.User != nil && message.Author.ID == session.State.User.ID {
+	if message == nil || message.Author == nil {
 		return
 	}
 
-	// parse home URL for cookie checks
-	homeURLObject, err := url.Parse(HomeURL)
-	if err != nil {
-		log.Fatal("Error creating 101weiqi homepage URL object", err)
+	// prevent bot from responding to its own message
+	if session != nil && session.State != nil && session.State.User != nil && message.Author.ID == session.State.User.ID {
+		return
 	}
 
-	// check for an active 101weiqi session
-	cookies := client.Jar.Cookies(homeURLObject)
-	sessionActive := false
-	for _, cookie := range cookies {
-		if cookie.Name == "sessionid" {
-			sessionActive = true
-			break
+	fields := strings.Fields(message.Content)
+	if len(fields) == 0 {
+		return
+	}
+
+	switch fields[0] {
+	case "!help":
+		if _, err := session.ChannelMessageSend(message.ChannelID, HelpMessage); err != nil {
+			log.Println("Error sending help message:", err)
 		}
-	}
-
-	// restart 101weiqi session if needed
-	if !sessionActive {
-		// note when new sessions are needed
-		fmt.Println("new session")
-
-		// login to 101weiqi
-		login()
-
-		// verify 101weiqi login success
-		cookies = client.Jar.Cookies(homeURLObject)
-		loginSuccessful := false
-		for _, cookie := range cookies {
-			if cookie.Name == "sessionid" {
-				loginSuccessful = true
-				break
+		return
+	case "!profile", "!compare":
+		if err := ensureSession(); err != nil {
+			log.Println("Error refreshing 101weiqi session:", err)
+			if _, sendErr := session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :("); sendErr != nil {
+				log.Println("Error sending session failure message:", sendErr)
 			}
+			return
 		}
-
-		// if 101weiqi login is unsuccessful, terminate
-		if !loginSuccessful {
-			session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
-			log.Fatal(nil)
-		}
+	default:
+		return
 	}
 
-	switch {
-	case strings.HasPrefix(message.Content, "!profile"):
+	switch fields[0] {
+	case "!profile":
 		getProfileStats(message, session)
-	case strings.HasPrefix(message.Content, "!compare"):
+	case "!compare":
 		getComparisonStats(message, session)
-	case strings.HasPrefix(message.Content, "!help"):
-		session.ChannelMessageSend(message.ChannelID, HelpMessage)
 	}
 }

@@ -1,18 +1,24 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
-	"log"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/bwmarrin/discordgo"
 )
+
+const defaultProfileURL = "https://www.101weiqi.com/u/"
 
 // AttentionURL is the 101weiqi friend request endpoint URL.
 var AttentionURL string
+
+// ProfileURL is the 101weiqi user profile URL prefix.
+var ProfileURL = defaultProfileURL
 
 // ActionType defines friend operations on 101weiqi.
 type ActionType int
@@ -22,57 +28,82 @@ const (
 	ActionAddFriend
 )
 
-func friend(action ActionType, username, targetUserID string, message *discordgo.MessageCreate, session *discordgo.Session) {
+func profileURLFor(username string) string {
+	base := ProfileURL
+	if base == "" {
+		base = defaultProfileURL
+	}
+	if !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	return base + url.PathEscape(username) + "/"
+}
+
+func findCookieValue(resp *http.Response, name string) string {
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == name {
+			return cookie.Value
+		}
+	}
+	if client != nil && client.Jar != nil && resp.Request != nil && resp.Request.URL != nil {
+		for _, cookie := range client.Jar.Cookies(resp.Request.URL) {
+			if cookie.Name == name {
+				return cookie.Value
+			}
+		}
+	}
+	return ""
+}
+
+func friend(action ActionType, username, targetUserID string) error {
+	if client == nil {
+		return errors.New("HTTP client is not initialized")
+	}
+
 	// construct friend URL
-	encodedUser := url.PathEscape(username)
-	friendURL := fmt.Sprintf("https://www.101weiqi.com/u/%s/", encodedUser)
+	friendURL := profileURLFor(username)
 
 	// GET friend profile
 	response, err := client.Get(friendURL)
 	if err != nil {
-		log.Fatal("Error fetching login page:", err)
+		return fmt.Errorf("fetching profile page for %s: %w", username, err)
 	}
 	defer response.Body.Close()
 
-	if response.StatusCode != 200 {
-		log.Fatalf("Status code error: %d %s", response.StatusCode, response.Status)
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, response.Body)
+		return fmt.Errorf("profile page for %s returned status %d %s", username, response.StatusCode, response.Status)
 	}
 
 	// find csrftoken
-	var csrfToken string
-	for _, cookie := range response.Cookies() {
-		if cookie.Name == "csrftoken" {
-			csrfToken = cookie.Value
-		}
-	}
-
+	csrfToken := findCookieValue(response, "csrftoken")
 	if csrfToken == "" {
-		log.Fatal("csrftoken not found on friend's profile page", nil)
+		return fmt.Errorf("csrftoken not found on %s's profile page", username)
 	}
 
 	// parse friend profile HTML
 	htmlDocument, err := goquery.NewDocumentFromReader(response.Body)
 	if err != nil {
-		log.Fatal("Error parsing HTML:", err)
+		return fmt.Errorf("parsing profile HTML for %s: %w", username, err)
 	}
 
 	// extract the csrfmiddlewaretoken
 	csrfMiddlewareToken, found := htmlDocument.Find("[name=csrfmiddlewaretoken]").Attr("value")
 	if !found {
-		log.Fatal("Could not parse csrfmiddlewaretoken.", nil)
+		return fmt.Errorf("could not parse csrfmiddlewaretoken on %s's profile page", username)
 	}
 
 	// create form data for POST
 	formData := url.Values{
 		"userid":              {targetUserID},
-		"attion":              {string(rune(action + '0'))},
+		"attion":              {strconv.Itoa(int(action))},
 		"csrfmiddlewaretoken": {csrfMiddlewareToken},
 	}
 
 	// construct friend POST request
 	friendRequest, err := http.NewRequest(http.MethodPost, AttentionURL, strings.NewReader(formData.Encode()))
 	if err != nil {
-		log.Fatal("Error creating friend POST request:", err)
+		return fmt.Errorf("creating friend POST request: %w", err)
 	}
 
 	friendRequest.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
@@ -90,13 +121,20 @@ func friend(action ActionType, username, targetUserID string, message *discordgo
 	// send friend POST request
 	postResponse, err := client.Do(friendRequest)
 	if err != nil {
-		log.Fatal("Friend POST request failed.")
-	} else {
-		if action == ActionAddFriend {
-			fmt.Printf("Successfully friended %s!\n", username)
-		} else {
-			fmt.Printf("Successfully unfriended! %s\n", username)
-		}
+		return fmt.Errorf("friend POST request failed: %w", err)
 	}
 	defer postResponse.Body.Close()
+	_, _ = io.Copy(io.Discard, postResponse.Body)
+
+	if postResponse.StatusCode < 200 || postResponse.StatusCode >= 300 {
+		return fmt.Errorf("friend POST request returned status %d %s", postResponse.StatusCode, postResponse.Status)
+	}
+
+	if action == ActionAddFriend {
+		fmt.Printf("Successfully friended %s!\n", username)
+	} else {
+		fmt.Printf("Successfully unfriended %s!\n", username)
+	}
+
+	return nil
 }
