@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -191,6 +192,17 @@ func (b *Bot) concurrentLeaderboardRetrieval(ctx context.Context, cached bool) (
 		}
 	}
 
+	flightKey := fmt.Sprintf("leaderboard:%t:%d", effectiveCached, epochSnapshot)
+	shared, err := b.leaderboardFlight.Do(ctx, b.baseContext(), flightKey, b.cfg.CommandTimeout, func(sharedCtx context.Context) (map[int]string, error) {
+		return b.fetchAllLeaderboards(sharedCtx, effectiveCached, epochSnapshot, cachedTexts, found)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return maps.Clone(shared), nil
+}
+
+func (b *Bot) fetchAllLeaderboards(ctx context.Context, effectiveCached bool, epochSnapshot uint64, cachedTexts [numSkillTestLevels + 1]string, found [numSkillTestLevels + 1]bool) (map[int]string, error) {
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

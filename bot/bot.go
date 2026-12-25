@@ -274,10 +274,12 @@ type Bot struct {
 
 	graphMu sync.Mutex
 
-	cmdSem           chan struct{}
-	limitMu          sync.Mutex
-	userLastCommand  map[string]time.Time
-	followTimestamps []time.Time
+	cmdSem            chan struct{}
+	limitMu           sync.Mutex
+	userLastCommand   map[string]time.Time
+	followTimestamps  []time.Time
+	leaderboardFlight singleFlight[map[int]string]
+	friendFlight      singleFlight[struct{}]
 
 	handlerMu      sync.Mutex
 	handlerStopped bool
@@ -435,6 +437,16 @@ func (b *Bot) Run(ctx context.Context) error {
 		return fmt.Errorf("closing Discord session: %w", closeErr)
 	}
 	return nil
+}
+
+func (b *Bot) baseContext() context.Context {
+	b.handlerMu.Lock()
+	ctx := b.runCtx
+	b.handlerMu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 func (b *Bot) commandContext(parent context.Context) (context.Context, context.CancelFunc) {

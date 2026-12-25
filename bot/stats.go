@@ -337,7 +337,9 @@ func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.Message
 		return false, errInvalidProfile
 	}
 
-	err := b.addFriendRemote(ctx, username)
+	_, err := b.friendFlight.Do(ctx, b.baseContext(), "friend:"+username, b.cfg.CommandTimeout, func(sharedCtx context.Context) (struct{}, error) {
+		return struct{}{}, b.addFriendRemote(sharedCtx, username)
+	})
 	if err == nil {
 		return false, nil
 	}
