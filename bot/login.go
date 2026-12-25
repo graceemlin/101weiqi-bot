@@ -2,6 +2,7 @@ package bot
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,15 +13,15 @@ import (
 	"github.com/PuerkitoBio/goquery"
 )
 
-func (b *Bot) login() error {
+func (b *Bot) login(ctx context.Context) error {
 	b.loginMu.Lock()
 	defer b.loginMu.Unlock()
-	return b.loginLocked()
+	return b.loginLocked(ctx)
 }
 
 // loginLocked authenticates while holding loginMu.
 // Callers must not hold sessionRWMu.
-func (b *Bot) loginLocked() error {
+func (b *Bot) loginLocked(ctx context.Context) error {
 	now := b.currentTime()
 	if !b.loginBlockedUntil.IsZero() && now.Before(b.loginBlockedUntil) {
 		remaining := b.loginBlockedUntil.Sub(now).Round(time.Second)
@@ -30,7 +31,7 @@ func (b *Bot) loginLocked() error {
 		return fmt.Errorf("101weiqi login cooling down for %v after previous failure", remaining)
 	}
 
-	sessionCookie, err := b.executeLogin()
+	sessionCookie, err := b.executeLogin(ctx)
 	if err != nil {
 		b.loginFailures++
 		if cooldown := b.loginFailureCooldown(b.loginFailures); cooldown > 0 {
@@ -49,7 +50,7 @@ func (b *Bot) loginLocked() error {
 	return nil
 }
 
-func (b *Bot) executeLogin() (*http.Cookie, error) {
+func (b *Bot) executeLogin(ctx context.Context) (*http.Cookie, error) {
 	if b.client == nil {
 		return nil, errors.New("HTTP client is not initialized")
 	}
@@ -57,8 +58,13 @@ func (b *Bot) executeLogin() (*http.Cookie, error) {
 	b.sessionRWMu.Lock()
 	defer b.sessionRWMu.Unlock()
 
+	getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, b.cfg.LoginURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating login GET request: %w", err)
+	}
+
 	// GET login page
-	response, err := b.client.Get(b.cfg.LoginURL)
+	response, err := b.client.Do(getReq)
 	if err != nil {
 		return nil, fmt.Errorf("fetching login page: %w", err)
 	}
@@ -101,7 +107,7 @@ func (b *Bot) executeLogin() (*http.Cookie, error) {
 	}
 
 	// construct login POST request
-	loginRequest, err := http.NewRequest(http.MethodPost, b.cfg.LoginWQURL, strings.NewReader(formData.Encode()))
+	loginRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.LoginWQURL, strings.NewReader(formData.Encode()))
 	if err != nil {
 		return nil, fmt.Errorf("creating login POST request: %w", err)
 	}

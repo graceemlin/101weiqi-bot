@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -718,7 +719,7 @@ func TestEnsureUserFriended(t *testing.T) {
 		}
 
 		sender := &fakeSender{}
-		wasCached, err := b.ensureUserFriended(makeMessage("user-1", "!profile alice"), sender, "alice")
+		wasCached, err := b.ensureUserFriended(context.Background(), makeMessage("user-1", "!profile alice"), sender, "alice")
 		if err != nil || !wasCached {
 			t.Fatalf("ensureUserFriended() = (%v, %v), want (true, nil)", wasCached, err)
 		}
@@ -734,7 +735,7 @@ func TestEnsureUserFriended(t *testing.T) {
 		}), true)
 
 		sender := &fakeSender{}
-		wasCached, err := b.ensureUserFriended(makeMessage("user-1", "!profile botaccount"), sender, "botaccount")
+		wasCached, err := b.ensureUserFriended(context.Background(), makeMessage("user-1", "!profile botaccount"), sender, "botaccount")
 		if wasCached || !errors.Is(err, errInvalidProfile) {
 			t.Fatalf("ensureUserFriended() = (%v, %v), want (false, errInvalidProfile)", wasCached, err)
 		}
@@ -759,7 +760,7 @@ func TestEnsureUserFriended(t *testing.T) {
 		}), true)
 
 		sender := &fakeSender{}
-		wasCached, err := b.ensureUserFriended(makeMessage("user-1", "!profile noid"), sender, "noid")
+		wasCached, err := b.ensureUserFriended(context.Background(), makeMessage("user-1", "!profile noid"), sender, "noid")
 		if wasCached || !errors.Is(err, errInvalidProfile) || !errors.Is(err, errProfileIDAbsent) {
 			t.Fatalf("ensureUserFriended() = (%v, %v), want (false, err wrapping errInvalidProfile and errProfileIDAbsent)", wasCached, err)
 		}
@@ -817,7 +818,7 @@ func TestEnsureUserFriended(t *testing.T) {
 				}), true)
 
 				sender := &fakeSender{}
-				wasCached, err := b.ensureUserFriended(makeMessage("user-1", "!profile nocsrf"), sender, "nocsrf")
+				wasCached, err := b.ensureUserFriended(context.Background(), makeMessage("user-1", "!profile nocsrf"), sender, "nocsrf")
 				if wasCached || err == nil || errors.Is(err, errInvalidProfile) || errors.Is(err, errProfileIDAbsent) {
 					t.Fatalf("ensureUserFriended() = (%v, %v), want (false, friend error)", wasCached, err)
 				}
@@ -849,7 +850,7 @@ func TestEnsureUserFriended(t *testing.T) {
 		}), true)
 
 		sender := &fakeSender{}
-		wasCached, err := b.ensureUserFriended(makeMessage("user-1", "!profile newuser"), sender, "newuser")
+		wasCached, err := b.ensureUserFriended(context.Background(), makeMessage("user-1", "!profile newuser"), sender, "newuser")
 		if wasCached || err == nil || errors.Is(err, errInvalidProfile) {
 			t.Fatalf("ensureUserFriended() = (%v, %v), want (false, non-errInvalidProfile error)", wasCached, err)
 		}

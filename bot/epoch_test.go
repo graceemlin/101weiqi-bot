@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -122,7 +123,7 @@ func TestLeaderboardEpoch_SnapshotsBeforeFetchStart(t *testing.T) {
 	// Start a refresh while friendEpoch is 0.
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := b.concurrentLeaderboardRetrieval(false)
+		_, err := b.concurrentLeaderboardRetrieval(context.Background(), false)
 		errCh <- err
 	}()
 
@@ -139,7 +140,7 @@ func TestLeaderboardEpoch_SnapshotsBeforeFetchStart(t *testing.T) {
 
 	// Because the finished refresh started at epoch 0, cached retrieval must refresh for epoch 1.
 	hits.Store(0)
-	if _, err := b.concurrentLeaderboardRetrieval(true); err != nil {
+	if _, err := b.concurrentLeaderboardRetrieval(context.Background(), true); err != nil {
 		t.Fatalf("second retrieval failed: %v", err)
 	}
 	if got := hits.Load(); got != numSkillTestLevels {

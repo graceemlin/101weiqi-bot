@@ -2,6 +2,7 @@ package bot
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -278,7 +279,7 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 
 // ensureUserFriended adds username to the friends list and cache if absent.
 // It returns true when already cached, or errInvalidProfile if validation fails.
-func (b *Bot) ensureUserFriended(message *discordgo.MessageCreate, session discordSender, username string) (bool, error) {
+func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username string) (bool, error) {
 	if _, isCached := b.getUserIDFromFriendCache(username); isCached {
 		return true, nil
 	}
@@ -291,16 +292,16 @@ func (b *Bot) ensureUserFriended(message *discordgo.MessageCreate, session disco
 	for attempt := range 2 {
 		epoch := b.sessionEpoch.Load()
 		b.sessionRWMu.RLock()
-		page, profileErr := b.fetchProfilePage(username)
+		page, profileErr := b.fetchProfilePage(ctx, username)
 		var friendErr error
 		if profileErr == nil && page.userID != "" {
-			friendErr = b.friendWithCSRF(ActionAddFriend, username, page.userID, page)
+			friendErr = b.friendWithCSRF(ctx, ActionAddFriend, username, page.userID, page)
 		}
 		b.sessionRWMu.RUnlock()
 
 		if attempt == 0 && b.client != nil && b.client.Jar != nil &&
 			(errors.Is(profileErr, errSessionExpired) || errors.Is(friendErr, errSessionExpired)) {
-			if refreshErr := b.refreshSession(epoch); refreshErr != nil {
+			if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
 				log.Printf("Error refreshing 101weiqi session while adding %s: %v", username, refreshErr)
 				session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
 				return false, refreshErr
@@ -328,7 +329,7 @@ func (b *Bot) ensureUserFriended(message *discordgo.MessageCreate, session disco
 	return false, errSessionExpired
 }
 
-func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordSender) {
+func (b *Bot) getProfileStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender) {
 	parts := strings.Fields(message.Content)
 	if len(parts) == 0 || parts[0] != "!profile" {
 		return
@@ -352,7 +353,7 @@ func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordS
 	// user from message
 	username := parts[1]
 
-	cached, err := b.ensureUserFriended(message, session, username)
+	cached, err := b.ensureUserFriended(ctx, message, session, username)
 	if err != nil {
 		return
 	}
@@ -371,7 +372,7 @@ func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordS
 	}
 
 	// load leaderboard information
-	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(cached)
+	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(ctx, cached)
 	if err != nil {
 		log.Printf("Error retrieving leaderboards for %s: %v", username, err)
 		session.ChannelMessageSend(message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
@@ -399,7 +400,7 @@ func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordS
 	}
 }
 
-func (b *Bot) getComparisonStats(message *discordgo.MessageCreate, session discordSender) {
+func (b *Bot) getComparisonStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender) {
 	parts := strings.Fields(message.Content)
 	if len(parts) == 0 || parts[0] != "!compare" {
 		return
@@ -426,7 +427,7 @@ func (b *Bot) getComparisonStats(message *discordgo.MessageCreate, session disco
 	// cached check is true if both user profiles were previously queried
 	cached := true
 	for _, username := range [2]string{username1, username2} {
-		wasCached, err := b.ensureUserFriended(message, session, username)
+		wasCached, err := b.ensureUserFriended(ctx, message, session, username)
 		if err != nil {
 			if errors.Is(err, errInvalidProfile) {
 				session.ChannelMessageSend(message.ChannelID, "Please try again with two valid 101weiqi usernames")
@@ -449,7 +450,7 @@ func (b *Bot) getComparisonStats(message *discordgo.MessageCreate, session disco
 		session.ChannelMessageSend(message.ChannelID, loadingMessage)
 	}
 
-	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(cached)
+	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(ctx, cached)
 	if err != nil {
 		log.Printf("Error retrieving leaderboards for %s vs %s: %v", username1, username2, err)
 		session.ChannelMessageSend(message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
@@ -534,15 +535,19 @@ type profilePage struct {
 	hasCSRFMiddlewareToken bool
 }
 
-func (b *Bot) fetchProfilePage(username string) (profilePage, error) {
+func (b *Bot) fetchProfilePage(ctx context.Context, username string) (profilePage, error) {
 	if b.client == nil {
 		return profilePage{}, errors.New("HTTP client is not initialized")
 	}
 
 	profileURL := b.profileURLFor(username)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, profileURL, nil)
+	if err != nil {
+		return profilePage{}, fmt.Errorf("creating profile request for %s: %w", profileURL, err)
+	}
 
 	// GET profile
-	response, err := b.client.Get(profileURL)
+	response, err := b.client.Do(req)
 	if err != nil {
 		if response != nil && response.Body != nil {
 			response.Body.Close()

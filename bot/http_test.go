@@ -3,6 +3,7 @@ package bot
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +68,7 @@ func TestFriendWithCSRF_HeadersAndResponseValidation(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		if err := b.friendWithCSRF(ActionAddFriend, "alice", "101", page); err != nil {
+		if err := b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page); err != nil {
 			t.Fatalf("friendWithCSRF() unexpected error: %v", err)
 		}
 		if gotOrigin != srv.URL {
@@ -103,7 +104,7 @@ func TestFriendWithCSRF_HeadersAndResponseValidation(t *testing.T) {
 					t.Fatalf("New(): %v", err)
 				}
 
-				err = b.friendWithCSRF(ActionAddFriend, "alice", "101", page)
+				err = b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page)
 				if err == nil || !strings.Contains(err.Error(), "login page") {
 					t.Fatalf("friendWithCSRF() error = %v, want login redirect error", err)
 				}
@@ -130,7 +131,7 @@ func TestFriendWithCSRF_HeadersAndResponseValidation(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		err = b.friendWithCSRF(ActionAddFriend, "alice", "101", page)
+		err = b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page)
 		if err == nil || !strings.Contains(err.Error(), "HTML login page") {
 			t.Fatalf("friendWithCSRF() error = %v, want HTML login page error", err)
 		}
@@ -166,7 +167,7 @@ func TestLogin_DerivesOriginAndReferer(t *testing.T) {
 		t.Fatalf("New(): %v", err)
 	}
 
-	if err := b.login(); err != nil {
+	if err := b.login(context.Background()); err != nil {
 		t.Fatalf("login() unexpected error: %v", err)
 	}
 	if gotOrigin != srv.URL {

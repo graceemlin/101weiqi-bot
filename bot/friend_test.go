@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -78,7 +79,7 @@ func TestFetchProfilePage(t *testing.T) {
 					fmt.Fprint(w, tc.body)
 				}), true)
 
-				got, err := b.fetchProfilePage("alice")
+				got, err := b.fetchProfilePage(context.Background(), "alice")
 				if err != nil {
 					t.Fatalf("fetchProfilePage() unexpected error: %v", err)
 				}
@@ -112,7 +113,7 @@ func TestFetchProfilePage(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		_, err = b.fetchProfilePage("ghost")
+		_, err = b.fetchProfilePage(context.Background(), "ghost")
 		if !errors.Is(err, errProfileNotFound) {
 			t.Fatalf("fetchProfilePage() error = %v, want wrapping errProfileNotFound", err)
 		}
@@ -147,7 +148,7 @@ func TestFetchProfilePage(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		_, err = b.fetchProfilePage("alice")
+		_, err = b.fetchProfilePage(context.Background(), "alice")
 		if !errors.Is(err, redirectErr) {
 			t.Fatalf("fetchProfilePage() error = %v, want wrapping %v", err, redirectErr)
 		}
@@ -194,7 +195,7 @@ func TestFriendAndFriendWithCSRF(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		if err := b.friend(ActionUnfriend, "oldfriend", "777"); err != nil {
+		if err := b.friend(context.Background(), ActionUnfriend, "oldfriend", "777"); err != nil {
 			t.Fatalf("friend(ActionUnfriend) unexpected error: %v", err)
 		}
 		if profileGets.Load() != 1 || friendPosts.Load() != 1 {
@@ -241,7 +242,7 @@ func TestFriendAndFriendWithCSRF(t *testing.T) {
 			csrfMiddlewareToken:    "",
 			hasCSRFMiddlewareToken: true,
 		}
-		if err := b.friendWithCSRF(ActionAddFriend, "alice", "101", page); err != nil {
+		if err := b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page); err != nil {
 			t.Fatalf("friendWithCSRF() unexpected error: %v", err)
 		}
 		formMu.Lock()
@@ -284,7 +285,7 @@ func TestFriendAndFriendWithCSRF(t *testing.T) {
 			csrfMiddlewareToken:    "mid-1",
 			hasCSRFMiddlewareToken: true,
 		}
-		err = b.friendWithCSRF(ActionAddFriend, "alice", "101", page)
+		err = b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page)
 		if !errors.Is(err, redirectErr) {
 			t.Fatalf("friendWithCSRF() error = %v, want wrapping %v", err, redirectErr)
 		}

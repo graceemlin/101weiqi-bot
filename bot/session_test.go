@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -51,7 +52,7 @@ func TestLogin_StatusAndFreshSessionCookie(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		if err := b.login(); err == nil || !strings.Contains(err.Error(), "sessionid") {
+		if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "sessionid") {
 			t.Fatalf("login() error = %v, want missing fresh sessionid error", err)
 		}
 	})
@@ -80,7 +81,7 @@ func TestLogin_StatusAndFreshSessionCookie(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		if err := b.login(); err == nil || !strings.Contains(err.Error(), "429") {
+		if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "429") {
 			t.Fatalf("login() error = %v, want 429 status error", err)
 		}
 	})
@@ -113,7 +114,7 @@ func TestLogin_StatusAndFreshSessionCookie(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		if err := b.login(); err != nil {
+		if err := b.login(context.Background()); err != nil {
 			t.Fatalf("login() unexpected error: %v", err)
 		}
 	})
@@ -155,7 +156,7 @@ func TestLogin_ExponentialFailureCooldown(t *testing.T) {
 	b.now = func() time.Time { return now }
 
 	// Failure 1 -> 1m cooldown.
-	if err := b.login(); err == nil {
+	if err := b.login(context.Background()); err == nil {
 		t.Fatal("expected failure 1")
 	}
 	if attempts.Load() != 1 {
@@ -164,7 +165,7 @@ func TestLogin_ExponentialFailureCooldown(t *testing.T) {
 
 	// Blocked before 1m elapses.
 	now = now.Add(30 * time.Second)
-	if err := b.login(); err == nil || !strings.Contains(err.Error(), "cooling down") {
+	if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "cooling down") {
 		t.Fatalf("expected cooldown error, got %v", err)
 	}
 	if attempts.Load() != 1 {
@@ -173,41 +174,41 @@ func TestLogin_ExponentialFailureCooldown(t *testing.T) {
 
 	// Failure 2 at +1m -> 2m cooldown.
 	now = now.Add(30 * time.Second)
-	if err := b.login(); err == nil {
+	if err := b.login(context.Background()); err == nil {
 		t.Fatal("expected failure 2")
 	}
 	if attempts.Load() != 2 {
 		t.Fatalf("attempts = %d, want 2", attempts.Load())
 	}
 	now = now.Add(90 * time.Second)
-	if err := b.login(); err == nil || !strings.Contains(err.Error(), "cooling down") {
+	if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "cooling down") {
 		t.Fatalf("expected 2m cooldown error, got %v", err)
 	}
 
 	// Failure 3 at +2m -> 4m cooldown.
 	now = now.Add(30 * time.Second)
-	if err := b.login(); err == nil {
+	if err := b.login(context.Background()); err == nil {
 		t.Fatal("expected failure 3")
 	}
 	now = now.Add(3 * time.Minute)
-	if err := b.login(); err == nil || !strings.Contains(err.Error(), "cooling down") {
+	if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "cooling down") {
 		t.Fatalf("expected 4m cooldown error, got %v", err)
 	}
 
 	// Failure 4 at +4m -> capped at 5m cooldown.
 	now = now.Add(1 * time.Minute)
-	if err := b.login(); err == nil {
+	if err := b.login(context.Background()); err == nil {
 		t.Fatal("expected failure 4")
 	}
 	now = now.Add(4 * time.Minute)
-	if err := b.login(); err == nil || !strings.Contains(err.Error(), "cooling down") {
+	if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "cooling down") {
 		t.Fatalf("expected 5m capped cooldown error, got %v", err)
 	}
 
 	// Succeeds at +5m and resets failure counter.
 	now = now.Add(1 * time.Minute)
 	allowSuccess.Store(true)
-	if err := b.login(); err != nil {
+	if err := b.login(context.Background()); err != nil {
 		t.Fatalf("expected recovery login to succeed, got %v", err)
 	}
 	if b.loginFailures != 0 || !b.loginBlockedUntil.IsZero() {
@@ -309,7 +310,7 @@ func TestSessionRecovery_ConcurrentLeaderboardsDeduplicateRelogin(t *testing.T) 
 	}
 	b.sleep = func(time.Duration) {}
 
-	boards, err := b.concurrentLeaderboardRetrieval(false)
+	boards, err := b.concurrentLeaderboardRetrieval(context.Background(), false)
 	if err != nil {
 		t.Fatalf("concurrentLeaderboardRetrieval() failed: %v", err)
 	}
@@ -350,7 +351,7 @@ func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
 		}), true)
 
 		sender := &fakeSender{}
-		wasCached, err := b.ensureUserFriended(makeMessage("user-1", "!profile alice"), sender, "alice")
+		wasCached, err := b.ensureUserFriended(context.Background(), makeMessage("user-1", "!profile alice"), sender, "alice")
 		if err != nil || wasCached {
 			t.Fatalf("ensureUserFriended() = (%v, %v), want (false, nil)", wasCached, err)
 		}
@@ -390,7 +391,7 @@ func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if err := b.friend(ActionUnfriend, "alice", "101"); err != nil {
+				if err := b.friend(context.Background(), ActionUnfriend, "alice", "101"); err != nil {
 					t.Errorf("friend() failed: %v", err)
 				}
 			}()

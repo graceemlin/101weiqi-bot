@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -46,20 +47,20 @@ func (b *Bot) findCookieValue(resp *http.Response, name string) string {
 	return ""
 }
 
-func (b *Bot) friend(action ActionType, username, targetUserID string) error {
+func (b *Bot) friend(ctx context.Context, action ActionType, username, targetUserID string) error {
 	for attempt := range 2 {
 		epoch := b.sessionEpoch.Load()
 		b.sessionRWMu.RLock()
-		page, err := b.fetchProfilePage(username)
+		page, err := b.fetchProfilePage(ctx, username)
 		if err == nil {
-			err = b.friendWithCSRF(action, username, targetUserID, page)
+			err = b.friendWithCSRF(ctx, action, username, targetUserID, page)
 		}
 		b.sessionRWMu.RUnlock()
 		if err == nil {
 			return nil
 		}
 		if attempt == 0 && errors.Is(err, errSessionExpired) && b.client != nil && b.client.Jar != nil {
-			if refreshErr := b.refreshSession(epoch); refreshErr != nil {
+			if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
 				return fmt.Errorf("%w: %w", err, refreshErr)
 			}
 			continue
@@ -69,7 +70,7 @@ func (b *Bot) friend(action ActionType, username, targetUserID string) error {
 	return errSessionExpired
 }
 
-func (b *Bot) friendWithCSRF(action ActionType, username, targetUserID string, page profilePage) error {
+func (b *Bot) friendWithCSRF(ctx context.Context, action ActionType, username, targetUserID string, page profilePage) error {
 	if b.client == nil {
 		return errors.New("HTTP client is not initialized")
 	}
@@ -88,7 +89,7 @@ func (b *Bot) friendWithCSRF(action ActionType, username, targetUserID string, p
 	}
 
 	// construct friend POST request
-	friendRequest, err := http.NewRequest(http.MethodPost, b.cfg.AttentionURL, strings.NewReader(formData.Encode()))
+	friendRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, b.cfg.AttentionURL, strings.NewReader(formData.Encode()))
 	if err != nil {
 		return fmt.Errorf("creating friend POST request: %w", err)
 	}

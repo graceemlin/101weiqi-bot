@@ -154,7 +154,10 @@ func joinLeaderboardErrors(errs []error) error {
 	return errors.Join(errs...)
 }
 
-func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error) {
+func (b *Bot) concurrentLeaderboardRetrieval(ctx context.Context, cached bool) (map[int]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Snapshot friendEpoch before fetching so friends added mid-refresh stay stale.
 	epochSnapshot := b.currentFriendEpoch()
 
@@ -188,7 +191,7 @@ func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var waitGroup sync.WaitGroup
@@ -204,7 +207,7 @@ func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error
 			defer waitGroup.Done()
 
 			// Pass effectiveCached so stale caches are never reused after a friend add.
-			leaderboardText, err := b.fetchLeaderboardContext(ctx, effectiveCached, popLevel)
+			leaderboardText, err := b.fetchLeaderboardContext(childCtx, effectiveCached, popLevel)
 			if err != nil {
 				errs[popLevel] = fmt.Errorf("pop level %d: %w", popLevel, err)
 				cancel()
@@ -302,7 +305,7 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 			sessErr := fmt.Errorf("%w: fetching pop URL %s returned status %d %s", errSessionExpired, popURL, response.StatusCode, response.Status)
 			if !retriedSession && b.client.Jar != nil {
 				retriedSession = true
-				if refreshErr := b.refreshSession(epoch); refreshErr != nil {
+				if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
 					return "", fmt.Errorf("%w: %w", sessErr, refreshErr)
 				}
 				skipBackoff = true
@@ -336,7 +339,7 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 			sessErr := fmt.Errorf("%w: fetching pop URL %s redirected to login page %s", errSessionExpired, popURL, response.Request.URL.Path)
 			if !retriedSession && b.client.Jar != nil {
 				retriedSession = true
-				if refreshErr := b.refreshSession(epoch); refreshErr != nil {
+				if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
 					return "", fmt.Errorf("%w: %w", sessErr, refreshErr)
 				}
 				skipBackoff = true

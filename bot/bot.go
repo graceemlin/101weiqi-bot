@@ -3,6 +3,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,11 +14,9 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -36,6 +35,7 @@ const (
 	defaultProfileURL     = "https://www.101weiqi.com/u/"
 
 	defaultHTTPTimeout           = 30 * time.Second
+	defaultCommandTimeout        = 60 * time.Second
 	defaultRetryBaseDelay        = 100 * time.Millisecond
 	defaultRetryMaxDelay         = 2 * time.Second
 	defaultLoginFailureBaseDelay = 1 * time.Minute
@@ -97,6 +97,9 @@ type Config struct {
 	// HTTPTimeout is the timeout applied to HTTP requests when HTTPClient is nil.
 	// Zero uses the default (30s).
 	HTTPTimeout time.Duration
+	// CommandTimeout caps total execution time for a single Discord command.
+	// Zero uses the default (60s).
+	CommandTimeout time.Duration
 	// HTTPClient optionally overrides the HTTP client (primarily for testing).
 	// A non-nil Jar is required for authenticated sessions (Init and command handling).
 	HTTPClient *http.Client
@@ -121,12 +124,16 @@ func DefaultConfig() Config {
 		LoginFailureBaseDelay: defaultLoginFailureBaseDelay,
 		LoginFailureMaxDelay:  defaultLoginFailureMaxDelay,
 		HTTPTimeout:           defaultHTTPTimeout,
+		CommandTimeout:        defaultCommandTimeout,
 	}
 }
 
 func (c Config) withDefaults() (Config, error) {
 	if c.HTTPTimeout < 0 {
 		return Config{}, fmt.Errorf("HTTPTimeout must be non-negative, got %v", c.HTTPTimeout)
+	}
+	if c.CommandTimeout < 0 {
+		return Config{}, fmt.Errorf("CommandTimeout must be non-negative, got %v", c.CommandTimeout)
 	}
 	if c.RetryBaseDelay < 0 {
 		return Config{}, fmt.Errorf("RetryBaseDelay must be non-negative, got %v", c.RetryBaseDelay)
@@ -162,6 +169,9 @@ func (c Config) withDefaults() (Config, error) {
 	if c.HTTPTimeout == 0 {
 		c.HTTPTimeout = defaultHTTPTimeout
 	}
+	if c.CommandTimeout == 0 {
+		c.CommandTimeout = defaultCommandTimeout
+	}
 	if c.RetryMaxDelay == 0 {
 		c.RetryMaxDelay = defaultRetryMaxDelay
 	}
@@ -187,6 +197,21 @@ func (c Config) withDefaults() (Config, error) {
 type discordSender interface {
 	ChannelMessageSend(channelID, content string, options ...discordgo.RequestOption) (*discordgo.Message, error)
 	ChannelFileSend(channelID, name string, r io.Reader, options ...discordgo.RequestOption) (*discordgo.Message, error)
+}
+
+type discordSession interface {
+	AddHandler(handler any) func()
+	SetIntents(intents discordgo.Intent)
+	Open() error
+	Close() error
+}
+
+type discordgoSessionAdapter struct {
+	*discordgo.Session
+}
+
+func (a discordgoSessionAdapter) SetIntents(intents discordgo.Intent) {
+	a.Identify.Intents = intents
 }
 
 // Bot manages 101weiqi HTTP sessions, caches, and Discord command handling.
@@ -219,9 +244,15 @@ type Bot struct {
 
 	graphMu sync.Mutex
 
-	sleep       func(time.Duration)
-	now         func() time.Time
-	randFloat64 func() float64
+	handlerMu      sync.Mutex
+	handlerStopped bool
+	runCtx         context.Context
+	handlerWG      sync.WaitGroup
+
+	sessionFactory func(token string) (discordSession, error)
+	sleep          func(time.Duration)
+	now            func() time.Time
+	randFloat64    func() float64
 }
 
 // New constructs a Bot from cfg, initializing its HTTP client and in-memory caches.
@@ -272,7 +303,7 @@ func New(cfg Config) (*Bot, error) {
 // Init authenticates with 101weiqi and loads persisted friend and leaderboard caches.
 func (b *Bot) Init() error {
 	// initial 101weiqi login
-	if err := b.login(); err != nil {
+	if err := b.login(context.Background()); err != nil {
 		if !b.cfg.AllowDeferredLogin {
 			return fmt.Errorf("initial 101weiqi login: %w", err)
 		}
@@ -303,37 +334,78 @@ func (b *Bot) Init() error {
 	return nil
 }
 
-// Run starts the Discord bot session and blocks until an OS interruption signal is received.
-func (b *Bot) Run() error {
+func (b *Bot) newSession(token string) (discordSession, error) {
+	if b.sessionFactory != nil {
+		return b.sessionFactory(token)
+	}
+	session, err := discordgo.New("Bot " + token)
+	if err != nil {
+		return nil, err
+	}
+	return discordgoSessionAdapter{Session: session}, nil
+}
+
+// Run starts the Discord bot session and blocks until ctx is canceled.
+func (b *Bot) Run(ctx context.Context) error {
 	if strings.TrimSpace(b.cfg.BotToken) == "" {
 		return errors.New("Discord bot token is required")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	// create a Discord session
-	session, err := discordgo.New("Bot " + b.cfg.BotToken)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	b.handlerMu.Lock()
+	b.runCtx = runCtx
+	b.handlerStopped = false
+	b.handlerMu.Unlock()
+
+	session, err := b.newSession(b.cfg.BotToken)
 	if err != nil {
 		return fmt.Errorf("creating Discord session: %w", err)
 	}
 
-	// add an event handler
-	session.AddHandler(b.newMessage)
-	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent
+	removeHandler := session.AddHandler(b.newMessage)
+	session.SetIntents(discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent)
 
-	// open session
 	if err := session.Open(); err != nil {
+		removeHandler()
 		return fmt.Errorf("opening Discord session: %w", err)
 	}
-	// close session, after function termination
-	defer session.Close()
 
-	// keep bot running until there is an OS interruption (ctrl + C or SIGTERM)
 	fmt.Println("Bot running....")
-	signalChannel := make(chan os.Signal, 1)
-	signal.Notify(signalChannel, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(signalChannel)
-	<-signalChannel
+	<-runCtx.Done()
 
+	// Remove handlers and close the session before waiting so no new handler enters handlerWG.
+	removeHandler()
+	closeErr := session.Close()
+
+	b.handlerMu.Lock()
+	b.handlerStopped = true
+	b.handlerMu.Unlock()
+
+	cancelRun()
+	b.handlerWG.Wait()
+	if b.client != nil {
+		b.client.CloseIdleConnections()
+	}
+
+	if closeErr != nil {
+		return fmt.Errorf("closing Discord session: %w", closeErr)
+	}
 	return nil
+}
+
+func (b *Bot) commandContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if b.cfg.CommandTimeout > 0 {
+		return context.WithTimeout(parent, b.cfg.CommandTimeout)
+	}
+	return context.WithCancel(parent)
 }
 
 func (b *Bot) currentTime() time.Time {
@@ -416,7 +488,7 @@ func (b *Bot) loginFailureCooldown(failures int) time.Duration {
 	return delay
 }
 
-func (b *Bot) ensureSession() error {
+func (b *Bot) ensureSession(ctx context.Context) error {
 	if b.client == nil || b.client.Jar == nil {
 		return errors.New("HTTP client cookie jar is not initialized")
 	}
@@ -440,7 +512,7 @@ func (b *Bot) ensureSession() error {
 	// note when new sessions are needed
 	log.Println("101weiqi session expired; starting new session")
 
-	if err := b.loginLocked(); err != nil {
+	if err := b.loginLocked(ctx); err != nil {
 		return err
 	}
 
@@ -453,7 +525,7 @@ func (b *Bot) ensureSession() error {
 
 // refreshSession clears a revoked sessionid cookie and logs in again.
 // Callers must not hold sessionRWMu.
-func (b *Bot) refreshSession(failedEpoch uint64) error {
+func (b *Bot) refreshSession(ctx context.Context, failedEpoch uint64) error {
 	if b.client == nil || b.client.Jar == nil {
 		return errors.New("HTTP client cookie jar is not initialized")
 	}
@@ -476,7 +548,7 @@ func (b *Bot) refreshSession(failedEpoch uint64) error {
 		b.clearSessionCookieLocked(loginWQURL)
 	}
 
-	if err := b.loginLocked(); err != nil {
+	if err := b.loginLocked(ctx); err != nil {
 		return err
 	}
 
@@ -488,14 +560,32 @@ func (b *Bot) refreshSession(failedEpoch uint64) error {
 }
 
 func (b *Bot) newMessage(session *discordgo.Session, message *discordgo.MessageCreate) {
+	b.handlerMu.Lock()
+	if b.handlerStopped {
+		b.handlerMu.Unlock()
+		return
+	}
+	parentCtx := b.runCtx
+	b.handlerWG.Add(1)
+	b.handlerMu.Unlock()
+	defer b.handlerWG.Done()
+
 	var botUserID string
 	if session != nil && session.State != nil && session.State.User != nil {
 		botUserID = session.State.User.ID
 	}
-	b.handleMessage(session, botUserID, message)
+	ctx, cancel := b.commandContext(parentCtx)
+	defer cancel()
+	b.handleMessageContext(ctx, session, botUserID, message)
 }
 
 func (b *Bot) handleMessage(session discordSender, botUserID string, message *discordgo.MessageCreate) {
+	ctx, cancel := b.commandContext(context.Background())
+	defer cancel()
+	b.handleMessageContext(ctx, session, botUserID, message)
+}
+
+func (b *Bot) handleMessageContext(ctx context.Context, session discordSender, botUserID string, message *discordgo.MessageCreate) {
 	if message == nil || message.Author == nil {
 		return
 	}
@@ -517,7 +607,7 @@ func (b *Bot) handleMessage(session discordSender, botUserID string, message *di
 		}
 		return
 	case "!profile", "!compare":
-		if err := b.ensureSession(); err != nil {
+		if err := b.ensureSession(ctx); err != nil {
 			log.Println("Error refreshing 101weiqi session:", err)
 			if _, sendErr := session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :("); sendErr != nil {
 				log.Println("Error sending session failure message:", sendErr)
@@ -530,8 +620,8 @@ func (b *Bot) handleMessage(session discordSender, botUserID string, message *di
 
 	switch fields[0] {
 	case "!profile":
-		b.getProfileStats(message, session)
+		b.getProfileStats(ctx, message, session)
 	case "!compare":
-		b.getComparisonStats(message, session)
+		b.getComparisonStats(ctx, message, session)
 	}
 }

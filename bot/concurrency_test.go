@@ -396,7 +396,7 @@ func TestConcurrentLeaderboardRetrieval_GoroutineErrorDoesNotCrash(t *testing.T)
 
 	b := newTestLeaderboardBot(t, srv.Client(), srv.URL+"/guan/pop/")
 
-	leaderboards, err := b.concurrentLeaderboardRetrieval(false)
+	leaderboards, err := b.concurrentLeaderboardRetrieval(context.Background(), false)
 	if err == nil {
 		t.Fatalf("expected error when level 13 fails, got leaderboards=%v", leaderboards)
 	}
@@ -439,7 +439,7 @@ func TestConcurrentLeaderboardRetrieval_SuccessAndRaceSafety(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			results[idx], errs[idx] = b.concurrentLeaderboardRetrieval(false)
+			results[idx], errs[idx] = b.concurrentLeaderboardRetrieval(context.Background(), false)
 		}(i)
 	}
 	wg.Wait()
@@ -496,7 +496,7 @@ func TestConcurrentLeaderboardRetrieval_FullCacheHit(t *testing.T) {
 	}
 	b.skillTestCacheMu.Unlock()
 
-	got, err := b.concurrentLeaderboardRetrieval(true)
+	got, err := b.concurrentLeaderboardRetrieval(context.Background(), true)
 	if err != nil {
 		t.Fatalf("concurrentLeaderboardRetrieval(true) returned error: %v", err)
 	}
@@ -574,7 +574,7 @@ func TestConcurrentLeaderboardRetrieval_PartialCacheHit(t *testing.T) {
 	}
 	b.skillTestCacheMu.Unlock()
 
-	got, err := b.concurrentLeaderboardRetrieval(true)
+	got, err := b.concurrentLeaderboardRetrieval(context.Background(), true)
 	if err != nil {
 		t.Fatalf("concurrentLeaderboardRetrieval(true) returned error: %v", err)
 	}
@@ -628,7 +628,7 @@ func TestConcurrentLeaderboardRetrieval_NilCacheMap(t *testing.T) {
 	b.skillTestCaches = nil
 	b.skillTestCacheMu.Unlock()
 
-	got, err := b.concurrentLeaderboardRetrieval(true)
+	got, err := b.concurrentLeaderboardRetrieval(context.Background(), true)
 	if err != nil {
 		t.Fatalf("concurrentLeaderboardRetrieval(true) with nil cache returned error: %v", err)
 	}
@@ -727,7 +727,7 @@ func TestConcurrentLeaderboardRetrieval_DeterministicErrorOrder(t *testing.T) {
 				b.skillTestCacheMu.Unlock()
 			}
 
-			leaderboards, err := b.concurrentLeaderboardRetrieval(tc.cached)
+			leaderboards, err := b.concurrentLeaderboardRetrieval(context.Background(), tc.cached)
 			if err == nil {
 				t.Fatalf("expected error for failing levels, got nil")
 			}
@@ -858,7 +858,7 @@ func TestConcurrentLeaderboardRetrieval_FailFastCancelsSiblings(t *testing.T) {
 		}
 
 		start := time.Now()
-		leaderboards, err := b.concurrentLeaderboardRetrieval(false)
+		leaderboards, err := b.concurrentLeaderboardRetrieval(context.Background(), false)
 		elapsed := time.Since(start)
 
 		if elapsed >= 2*time.Second {
@@ -903,7 +903,7 @@ func TestConcurrentLeaderboardRetrieval_FailFastCancelsSiblings(t *testing.T) {
 
 		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
 
-		leaderboards, err := b.concurrentLeaderboardRetrieval(false)
+		leaderboards, err := b.concurrentLeaderboardRetrieval(context.Background(), false)
 		if err == nil {
 			t.Fatalf("expected context.Canceled error, got nil")
 		}
@@ -935,7 +935,7 @@ func TestConcurrentLeaderboardRetrieval_FailFastCancelsSiblings(t *testing.T) {
 
 		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
 
-		leaderboards, err := b.concurrentLeaderboardRetrieval(false)
+		leaderboards, err := b.concurrentLeaderboardRetrieval(context.Background(), false)
 		if err == nil {
 			t.Fatalf("expected context.Canceled error, got nil")
 		}
@@ -1252,7 +1252,7 @@ func TestEnsureSession_DeduplicatesConcurrentRelogin(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := b.ensureSession(); err != nil {
+			if err := b.ensureSession(context.Background()); err != nil {
 				t.Errorf("ensureSession() failed: %v", err)
 			}
 		}()
@@ -1282,7 +1282,7 @@ func TestEnsureSession_NilCookieJarFailsFast(t *testing.T) {
 		t.Fatalf("New(): %v", err)
 	}
 
-	err = b.ensureSession()
+	err = b.ensureSession(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "cookie jar") {
 		t.Fatalf("ensureSession() with nil jar = %v, want cookie jar error", err)
 	}

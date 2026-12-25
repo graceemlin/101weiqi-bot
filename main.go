@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/graceemlin/101weiqi-bot/bot"
 )
@@ -55,7 +58,9 @@ func main() {
 	if err := b.Init(); err != nil {
 		log.Fatalf("Error initializing bot: %v", err)
 	}
-	if err := b.Run(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := b.Run(ctx); err != nil {
 		log.Fatalf("Error running bot: %v", err)
 	}
 }
