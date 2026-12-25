@@ -3,7 +3,6 @@ package bot
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -79,12 +78,13 @@ func (b *Bot) friendWithCSRF(action ActionType, username, targetUserID string, p
 		return fmt.Errorf("creating friend POST request: %w", err)
 	}
 
-	friendRequest.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
 	friendRequest.Header.Set("Accept-Language", "en-US,en;q=0.9")
 	friendRequest.Header.Set("Cache-Control", "no-cache")
 	friendRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	friendRequest.Header.Set("Origin", "https://www.101weiqi.com")
-	friendRequest.Header.Set("Referer", "https://www.101weiqi.com/")
+	if origin := originForURL(b.cfg.AttentionURL); origin != "" {
+		friendRequest.Header.Set("Origin", origin)
+		friendRequest.Header.Set("Referer", origin+"/")
+	}
 	friendRequest.Header.Set("Pragma", "no-cache")
 	friendRequest.Header.Set("Priority", "u=1, i")
 	friendRequest.Header.Set("Sec-Fetch-Mode", "cors")
@@ -100,10 +100,22 @@ func (b *Bot) friendWithCSRF(action ActionType, username, targetUserID string, p
 		return fmt.Errorf("friend POST request failed: %w", err)
 	}
 	defer postResponse.Body.Close()
-	_, _ = io.Copy(io.Discard, postResponse.Body)
 
 	if postResponse.StatusCode < 200 || postResponse.StatusCode >= 300 {
+		drainBody(postResponse.Body)
 		return fmt.Errorf("friend POST request returned status %d %s", postResponse.StatusCode, postResponse.Status)
+	}
+	if b.isLoginRedirect(postResponse) {
+		drainBody(postResponse.Body)
+		return fmt.Errorf("friend POST request redirected to login page %s", postResponse.Request.URL.Path)
+	}
+
+	body, err := readBodyLimited(postResponse.Body, maxFriendBodyBytes)
+	if err != nil {
+		return fmt.Errorf("reading friend POST response: %w", err)
+	}
+	if b.isHTMLLoginPage(postResponse, body) {
+		return errors.New("friend POST request returned HTML login page")
 	}
 
 	if action == ActionAddFriend {

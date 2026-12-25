@@ -1,9 +1,9 @@
 package bot
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -515,12 +515,17 @@ func (b *Bot) fetchProfilePage(username string) (profilePage, error) {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, response.Body)
+		drainBody(response.Body)
 		return profilePage{}, fmt.Errorf("%w: %d %s", errProfileNotFound, response.StatusCode, response.Status)
 	}
 
+	body, err := readBodyLimited(response.Body, maxProfileBodyBytes)
+	if err != nil {
+		return profilePage{}, fmt.Errorf("reading profile HTML: %w", err)
+	}
+
 	// parse profile HTML
-	htmlDocument, err := goquery.NewDocumentFromReader(response.Body)
+	htmlDocument, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
 		return profilePage{}, fmt.Errorf("parsing profile HTML: %w", err)
 	}

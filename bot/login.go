@@ -1,9 +1,9 @@
 package bot
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,18 +24,24 @@ func (b *Bot) login() error {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, response.Body)
+		drainBody(response.Body)
 		return fmt.Errorf("login page returned status %d %s", response.StatusCode, response.Status)
 	}
 
 	// find csrftoken
 	csrfToken := b.findCookieValue(response, "csrftoken")
 	if csrfToken == "" {
+		drainBody(response.Body)
 		return errors.New("csrftoken not found on the login page")
 	}
 
+	body, err := readBodyLimited(response.Body, maxLoginBodyBytes)
+	if err != nil {
+		return fmt.Errorf("reading login page: %w", err)
+	}
+
 	// parse login page HTML
-	htmlDocument, err := goquery.NewDocumentFromReader(response.Body)
+	htmlDocument, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("parsing login HTML: %w", err)
 	}
@@ -61,8 +67,12 @@ func (b *Bot) login() error {
 
 	loginRequest.Header.Set("Accept", "application/json, text/plain, */*")
 	loginRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	loginRequest.Header.Set("Origin", "https://www.101weiqi.com")
-	loginRequest.Header.Set("Referer", "https://www.101weiqi.com/login/")
+	if origin := originForURL(b.cfg.LoginURL); origin != "" {
+		loginRequest.Header.Set("Origin", origin)
+	}
+	if b.cfg.LoginURL != "" {
+		loginRequest.Header.Set("Referer", b.cfg.LoginURL)
+	}
 	loginRequest.Header.Set("X-Requested-With", "XMLHttpRequest")
 
 	// send login POST request
@@ -71,7 +81,7 @@ func (b *Bot) login() error {
 		return fmt.Errorf("login POST request failed: %w", err)
 	}
 	defer loginResponse.Body.Close()
-	_, _ = io.Copy(io.Discard, loginResponse.Body)
+	drainBody(loginResponse.Body)
 
 	if b.findCookieValue(loginResponse, "sessionid") == "" {
 		return errors.New("failed to login: sessionid cookie not received (possible throttle on POSTs from this account)")

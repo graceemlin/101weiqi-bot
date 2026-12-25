@@ -1,10 +1,10 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"math"
 	"net/http"
@@ -289,7 +289,7 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 				now = time.Now()
 			}
 			retryAfter := parseRetryAfter(response.Header.Get("Retry-After"), now)
-			_, _ = io.Copy(io.Discard, response.Body)
+			drainBody(response.Body)
 			response.Body.Close()
 			if !isRetryableStatus(response.StatusCode) {
 				return "", fmt.Errorf("fetching pop URL %s returned status %d %s", popURL, lastStatus, lastStatusText)
@@ -301,14 +301,23 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 			continue
 		}
 
+		if b.isLoginRedirect(response) {
+			drainBody(response.Body)
+			response.Body.Close()
+			return "", fmt.Errorf("fetching pop URL %s redirected to login page %s", popURL, response.Request.URL.Path)
+		}
+
 		// convert pop URL GET response body to text
-		responseBody, readErr := io.ReadAll(response.Body)
+		responseBody, readErr := readBodyLimited(response.Body, maxLeaderboardBodyBytes)
 		response.Body.Close()
 		if readErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", fmt.Errorf("reading pop URL %s response body: %w", popURL, ctxErr)
 			}
 			return "", fmt.Errorf("reading pop URL %s response body: %w", popURL, readErr)
+		}
+		if len(bytes.TrimSpace(responseBody)) == 0 {
+			return "", fmt.Errorf("fetching pop URL %s returned empty body", popURL)
 		}
 
 		leaderboardText := string(responseBody)
