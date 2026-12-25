@@ -1,12 +1,14 @@
 package bot
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 	"gonum.org/v1/plot"
@@ -26,9 +28,9 @@ const (
 	FillLoser
 )
 
-func (b *Bot) graphCreate(statArray *[23]Statistic, username string, fillType FillType) error {
+func (b *Bot) renderGraph(statArray *[23]Statistic, username string, fillType FillType) ([]byte, error) {
 	if b.cfg.HistogramFile == "" {
-		return errors.New("histogram file path is not configured")
+		return nil, errors.New("histogram file path is not configured")
 	}
 
 	// extract relevant values from the array of Statistics
@@ -45,7 +47,7 @@ func (b *Bot) graphCreate(statArray *[23]Statistic, username string, fillType Fi
 	histogram := plot.New()
 	bars, err := plotter.NewBarChart(completionTimes, 10)
 	if err != nil {
-		return fmt.Errorf("creating histogram bar chart: %w", err)
+		return nil, fmt.Errorf("creating histogram bar chart: %w", err)
 	}
 
 	// bar color handling
@@ -94,42 +96,69 @@ func (b *Bot) graphCreate(statArray *[23]Statistic, username string, fillType Fi
 	// rotate x-axis labels
 	histogram.X.Tick.Label.Rotation = -45
 
-	if dir := filepath.Dir(b.cfg.HistogramFile); dir != "" && dir != "." {
+	format := strings.TrimPrefix(strings.ToLower(filepath.Ext(b.cfg.HistogramFile)), ".")
+	writerTo, err := histogram.WriterTo(6*vg.Inch, 4*vg.Inch, format)
+	if err != nil {
+		return nil, fmt.Errorf("rendering histogram plot: %w", err)
+	}
+
+	var buf bytes.Buffer
+	if _, err := writerTo.WriteTo(&buf); err != nil {
+		return nil, fmt.Errorf("encoding histogram plot: %w", err)
+	}
+
+	return buf.Bytes(), nil
+}
+
+func (b *Bot) writeHistogramFile(data []byte) error {
+	b.graphMu.Lock()
+	defer b.graphMu.Unlock()
+
+	dir := filepath.Dir(b.cfg.HistogramFile)
+	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("creating histogram directory: %w", err)
 		}
 	}
 
-	// save the plot to a file
-	if err := histogram.Save(6*vg.Inch, 4*vg.Inch, b.cfg.HistogramFile); err != nil {
-		return fmt.Errorf("saving histogram plot: %w", err)
-	}
-
-	return nil
-}
-
-func (b *Bot) graphPrint(message *discordgo.MessageCreate, session discordSender) error {
-	// open histogram image
-	imageFile, err := os.Open(b.cfg.HistogramFile)
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(b.cfg.HistogramFile)+".tmp.*")
 	if err != nil {
-		return fmt.Errorf("opening histogram image: %w", err)
+		return fmt.Errorf("creating temporary histogram file: %w", err)
 	}
-	defer imageFile.Close()
+	tmpName := tmpFile.Name()
+	cleanupTemp := true
+	defer func() {
+		if cleanupTemp {
+			_ = os.Remove(tmpName)
+		}
+	}()
 
-	// send the image to the output channel
-	if _, err := session.ChannelFileSend(message.ChannelID, filepath.Base(b.cfg.HistogramFile), imageFile); err != nil {
-		return fmt.Errorf("sending histogram image: %w", err)
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("writing temporary histogram file: %w", err)
 	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("closing temporary histogram file: %w", err)
+	}
+
+	if err := os.Rename(tmpName, b.cfg.HistogramFile); err != nil {
+		return fmt.Errorf("renaming temporary histogram file: %w", err)
+	}
+	cleanupTemp = false
 
 	return nil
 }
 
 func (b *Bot) createAndSendGraph(statArray *[23]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session discordSender) error {
-	b.graphMu.Lock()
-	defer b.graphMu.Unlock()
-
-	if err := b.graphCreate(statArray, username, fillType); err != nil {
+	imgBytes, err := b.renderGraph(statArray, username, fillType)
+	if err != nil {
 		return err
 	}
-	return b.graphPrint(message, session)
+	if err := b.writeHistogramFile(imgBytes); err != nil {
+		return err
+	}
+	if _, err := session.ChannelFileSend(message.ChannelID, filepath.Base(b.cfg.HistogramFile), bytes.NewReader(imgBytes)); err != nil {
+		return fmt.Errorf("sending histogram image: %w", err)
+	}
+	return nil
 }
