@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -110,6 +111,58 @@ func sendFlagError(session discordSender, channelID, usage string, err error) {
 		}
 	}
 	_ = sendChannelMessage(session, channelID, strings.Join(parts, "\n"))
+}
+
+func parseProfileArgs(session discordSender, channelID string, parts []string) (string, commandFlags, bool) {
+	const profileUsage = "Usage: !profile <101weiqi_username> [-ftg]"
+
+	var flags commandFlags
+	if len(parts) == 3 {
+		var err error
+		flags, err = parseCommandFlags(parts[2])
+		if err != nil {
+			sendFlagError(session, channelID, profileUsage, err)
+			return "", commandFlags{}, false
+		}
+	} else if len(parts) != 2 {
+		_ = sendChannelMessage(session, channelID, profileUsage)
+		return "", commandFlags{}, false
+	}
+
+	username := parts[1]
+	if err := validateUsername(username); err != nil {
+		_ = sendChannelMessage(session, channelID, "Invalid 101weiqi username.")
+		return "", commandFlags{}, false
+	}
+	return username, flags, true
+}
+
+func parseCompareArgs(session discordSender, channelID string, parts []string) (string, string, commandFlags, bool) {
+	const compareUsage = "Usage: !compare <101weiqi_username> <101weiqi_username> [-ftg]"
+
+	var flags commandFlags
+	if len(parts) == 4 {
+		var err error
+		flags, err = parseCommandFlags(parts[3])
+		if err != nil {
+			sendFlagError(session, channelID, compareUsage, err)
+			return "", "", commandFlags{}, false
+		}
+	} else if len(parts) != 3 {
+		_ = sendChannelMessage(session, channelID, compareUsage)
+		return "", "", commandFlags{}, false
+	}
+
+	username1, username2 := parts[1], parts[2]
+	if err := validateUsername(username1); err != nil {
+		_ = sendChannelMessage(session, channelID, "Invalid 101weiqi username.")
+		return "", "", commandFlags{}, false
+	}
+	if err := validateUsername(username2); err != nil {
+		_ = sendChannelMessage(session, channelID, "Invalid 101weiqi username.")
+		return "", "", commandFlags{}, false
+	}
+	return username1, username2, flags, true
 }
 
 func formatProfileStats(username string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData, error) {
@@ -361,30 +414,7 @@ func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.Message
 	return false, err
 }
 
-func (b *Bot) getProfileStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender) {
-	parts := strings.Fields(message.Content)
-	if len(parts) == 0 || parts[0] != "!profile" {
-		return
-	}
-
-	const profileUsage = "Usage: !profile <101weiqi_username> [-ftg]"
-
-	var flags commandFlags
-	if len(parts) == 3 {
-		var err error
-		flags, err = parseCommandFlags(parts[2])
-		if err != nil {
-			sendFlagError(session, message.ChannelID, profileUsage, err)
-			return
-		}
-	} else if len(parts) != 2 {
-		_ = sendChannelMessage(session, message.ChannelID, profileUsage)
-		return
-	}
-
-	// user from message
-	username := parts[1]
-
+func (b *Bot) runProfileStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username string, flags commandFlags) {
 	cached, err := b.ensureUserFriended(ctx, message, session, username)
 	if err != nil {
 		return
@@ -431,30 +461,7 @@ func (b *Bot) getProfileStats(ctx context.Context, message *discordgo.MessageCre
 	}
 }
 
-func (b *Bot) getComparisonStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender) {
-	parts := strings.Fields(message.Content)
-	if len(parts) == 0 || parts[0] != "!compare" {
-		return
-	}
-
-	const compareUsage = "Usage: !compare <101weiqi_username> <101weiqi_username> [-ftg]"
-
-	var flags commandFlags
-	if len(parts) == 4 {
-		var err error
-		flags, err = parseCommandFlags(parts[3])
-		if err != nil {
-			sendFlagError(session, message.ChannelID, compareUsage, err)
-			return
-		}
-	} else if len(parts) != 3 {
-		_ = sendChannelMessage(session, message.ChannelID, compareUsage)
-		return
-	}
-
-	username1 := parts[1]
-	username2 := parts[2]
-
+func (b *Bot) runComparisonStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username1, username2 string, flags commandFlags) {
 	// cached check is true if both user profiles were previously queried
 	cached := true
 	for _, username := range [2]string{username1, username2} {
@@ -571,6 +578,10 @@ func (b *Bot) fetchProfilePage(ctx context.Context, username string) (profilePag
 	}
 
 	profileURL := b.profileURLFor(username)
+	expectedURL, err := url.Parse(profileURL)
+	if err != nil {
+		return profilePage{}, fmt.Errorf("parsing profile URL %s: %w", profileURL, err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, profileURL, nil)
 	if err != nil {
 		return profilePage{}, fmt.Errorf("creating profile request for %s: %w", profileURL, err)
@@ -602,6 +613,11 @@ func (b *Bot) fetchProfilePage(ctx context.Context, username string) (profilePag
 		drainBody(response.Body)
 		return profilePage{}, fmt.Errorf("%w: profile redirected to login page %s", errSessionExpired, response.Request.URL.Path)
 	}
+	if response.Request != nil && response.Request.URL != nil &&
+		normalizeURLPath(response.Request.URL.Path) != normalizeURLPath(expectedURL.Path) {
+		drainBody(response.Body)
+		return profilePage{}, fmt.Errorf("%w: redirected to unexpected profile path %s", errProfileNotFound, response.Request.URL.Path)
+	}
 
 	body, err := readBodyLimited(response.Body, maxProfileBodyBytes)
 	if err != nil {
@@ -615,7 +631,9 @@ func (b *Bot) fetchProfilePage(ctx context.Context, username string) (profilePag
 	}
 
 	page := profilePage{csrfToken: b.findCookieValue(response, "csrftoken")}
-	page.userID, _ = htmlDocument.Find(".staruser").Attr("userid")
+	if rawUserID, ok := htmlDocument.Find(".staruser").Attr("userid"); ok && isASCIIDigits(rawUserID) {
+		page.userID = rawUserID
+	}
 	page.csrfMiddlewareToken, page.hasCSRFMiddlewareToken = htmlDocument.Find("[name=csrfmiddlewaretoken]").Attr("value")
 	return page, nil
 }

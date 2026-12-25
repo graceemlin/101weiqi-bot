@@ -1,6 +1,9 @@
 package bot
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -68,4 +71,67 @@ func TestHandleMessage_IgnoresBotAuthors(t *testing.T) {
 	if len(sender.messages) != 0 || httpCalls.Load() != 0 {
 		t.Errorf("bot message was not ignored: msgs=%v calls=%d", sender.messages, httpCalls.Load())
 	}
+
+	t.Run("validates args and username before ensureSession", func(t *testing.T) {
+		for _, cmd := range []string{"!profile", "!profile ..", "!profile alice -ffx", "!compare a/b c"} {
+			s := &fakeSender{}
+			b.handleMessage(s, "bot-id", makeMessage("user-1", cmd))
+			if len(s.messages) != 1 {
+				t.Errorf("%q sent %d messages (%v), want 1", cmd, len(s.messages), s.messages)
+			}
+			if httpCalls.Load() != 0 {
+				t.Errorf("%q made %d HTTP calls, want 0", cmd, httpCalls.Load())
+			}
+		}
+	})
+}
+
+func TestValidateUsername(t *testing.T) {
+	valid := []string{"alice", "围棋123", "a.b_c-1", strings.Repeat("a", maxUsernameRunes)}
+	for _, u := range valid {
+		if err := validateUsername(u); err != nil {
+			t.Errorf("validateUsername(%q) unexpected error: %v", u, err)
+		}
+	}
+
+	invalid := []string{
+		"", ".", "..", "a/b", `a\b`, "a?b", "a#b", "a:b", "a`b", "a b", "a\nb", "a\x00b", "a\x7fb",
+		strings.Repeat("x", maxUsernameRunes+1),
+	}
+	for _, u := range invalid {
+		if err := validateUsername(u); err == nil {
+			t.Errorf("validateUsername(%q) = nil, want error", u)
+		}
+	}
+}
+
+func TestFetchProfilePage_PathAndNumericUserIDChecks(t *testing.T) {
+	t.Run("rejects redirect to unexpected profile path", func(t *testing.T) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/u/alice/" {
+				http.Redirect(w, r, "/home/", http.StatusFound)
+				return
+			}
+			fmt.Fprint(w, `<span class="staruser" userid="999"></span>`)
+		}), true)
+
+		_, err := b.fetchProfilePage(context.Background(), "alice")
+		if !errors.Is(err, errProfileNotFound) {
+			t.Fatalf("err = %v, want errProfileNotFound on redirect to /home/", err)
+		}
+	})
+
+	t.Run("ignores non-digit userid attribute", func(t *testing.T) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `<span class="staruser" userid="12:bad"></span>`)
+		}), true)
+
+		page, err := b.fetchProfilePage(context.Background(), "alice")
+		if err != nil {
+			t.Fatalf("fetchProfilePage(): %v", err)
+		}
+		if page.userID != "" {
+			t.Errorf("userID = %q, want empty for non-digit attribute", page.userID)
+		}
+	})
 }

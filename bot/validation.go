@@ -1,14 +1,20 @@
 package bot
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
 )
 
-const maxDiscordMessageRunes = 2000
+const (
+	maxUsernameRunes       = 128
+	maxDiscordMessageRunes = 2000
+)
 
 func noMentions() *discordgo.MessageAllowedMentions {
 	return &discordgo.MessageAllowedMentions{
@@ -55,4 +61,38 @@ func sendChannelMessage(session discordSender, channelID, content string) error 
 		log.Printf("Error sending Discord message: %v", err)
 	}
 	return err
+}
+
+func validateUsername(username string) error {
+	if username == "" {
+		return errors.New("username must not be empty")
+	}
+	if username == "." || username == ".." {
+		return errors.New("username must not be a dot segment")
+	}
+	if utf8.RuneCountInString(username) > maxUsernameRunes {
+		return fmt.Errorf("username exceeds %d characters", maxUsernameRunes)
+	}
+	for _, r := range username {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errors.New("username contains whitespace or control characters")
+		}
+		switch r {
+		case '/', '\\', '?', '#', ':', '`':
+			return fmt.Errorf("username contains disallowed character %q", r)
+		}
+	}
+	return nil
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

@@ -655,31 +655,44 @@ func (b *Bot) handleMessageContext(ctx context.Context, session discordSender, b
 	case "!help":
 		_ = sendChannelMessage(session, message.ChannelID, b.cfg.HelpMessage)
 		return
-	case "!profile", "!compare":
-		if remaining, ok := b.checkUserCooldown(message.Author.ID); !ok {
-			wait := max(remaining.Round(time.Second), time.Second)
-			_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Please wait %v before running another command.", wait))
+	case "!profile":
+		username, flags, ok := parseProfileArgs(session, message.ChannelID, fields)
+		if !ok {
 			return
 		}
-		if !b.acquireCommandSlot() {
-			_ = sendChannelMessage(session, message.ChannelID, "Bot is busy. Please try again in a moment.")
+		if !b.prepareCommandSession(ctx, session, message.ChannelID, message.Author.ID) {
 			return
 		}
 		defer b.releaseCommandSlot()
-
-		if err := b.ensureSession(ctx); err != nil {
-			log.Println("Error refreshing 101weiqi session:", err)
-			_ = sendChannelMessage(session, message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
+		b.runProfileStats(ctx, message, session, username, flags)
+	case "!compare":
+		username1, username2, flags, ok := parseCompareArgs(session, message.ChannelID, fields)
+		if !ok {
 			return
 		}
-	default:
-		return
+		if !b.prepareCommandSession(ctx, session, message.ChannelID, message.Author.ID) {
+			return
+		}
+		defer b.releaseCommandSlot()
+		b.runComparisonStats(ctx, message, session, username1, username2, flags)
 	}
+}
 
-	switch fields[0] {
-	case "!profile":
-		b.getProfileStats(ctx, message, session)
-	case "!compare":
-		b.getComparisonStats(ctx, message, session)
+func (b *Bot) prepareCommandSession(ctx context.Context, session discordSender, channelID, userID string) bool {
+	if remaining, ok := b.checkUserCooldown(userID); !ok {
+		wait := max(remaining.Round(time.Second), time.Second)
+		_ = sendChannelMessage(session, channelID, fmt.Sprintf("Please wait %v before running another command.", wait))
+		return false
 	}
+	if !b.acquireCommandSlot() {
+		_ = sendChannelMessage(session, channelID, "Bot is busy. Please try again in a moment.")
+		return false
+	}
+	if err := b.ensureSession(ctx); err != nil {
+		b.releaseCommandSlot()
+		log.Println("Error refreshing 101weiqi session:", err)
+		_ = sendChannelMessage(session, channelID, "the cookies aren't cookie-ing, please fix me :(")
+		return false
+	}
+	return true
 }
