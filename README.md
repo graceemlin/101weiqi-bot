@@ -19,7 +19,9 @@ The bot uses [goquery](https://github.com/PuerkitoBio/goquery) for parsing webpa
 
 ## Screenshots
 
-<img src="docs/profile.webp" alt="Example !profile output" width="49%"> <img src="docs/compare.webp" alt="Example !compare output" width="49%">
+<img src="docs/profile.webp" alt="Example profile output from an earlier prefix-command release" width="49%"> <img src="docs/compare.webp" alt="Example compare output from an earlier prefix-command release" width="49%">
+
+These screenshots show the output table and chart format from an earlier prefix-command release.
 
 ## Setup
 
@@ -27,8 +29,8 @@ Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot app
 
 1. Create a Discord bot in the [Discord Developer Portal](https://discord.com/developers/applications):
    - Copy your Bot Token.
-   - Under Bot → Privileged Gateway Intents, enable Message Content Intent (required on startup).
-   - Invite the bot to your server via OAuth2 → URL Generator (`bot` scope) with View Channels, Send Messages, and Attach Files (for `-g` charts) permissions.
+   - No privileged gateway intents are required.
+   - Invite the bot to your server with OAuth2 → URL Generator using the `bot` and `applications.commands` scopes. Grant View Channels, Send Messages, and Attach Files (for `graph` histograms).
 2. Clone the repository and download dependencies:
    ```sh
    git clone https://github.com/graceemlin/101weiqi-bot
@@ -41,9 +43,10 @@ Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot app
    export WEIQI_USERNAME="your-101weiqi-username"
    export WEIQI_PASSWORD="your-101weiqi-password"
    ```
-   - **Dedicated 101weiqi Account (recommended):** The bot automatically friends queried users to fetch non-Top-100 results and disallows looking up `WEIQI_USERNAME` itself.
-   - **Cache & Output Paths (optional):** Defaults come from `bot.DefaultConfig()` (`CacheDir: "cache"`, `CacheFile: "cache/friends.txt"`, `HistogramFile: "cache/histogram.png"`, with parent directories created automatically) and can be customized on the `bot.Config` passed to `bot.New` in `main.go`.
-   - **Help Message, Retries & URLs (optional):** Customize `HelpMessage`, `RetryBaseDelay`, `RetryMaxDelay`, or the preconfigured 101weiqi URLs (`AttentionURL`, `HomeURL`, `LeaderboardURL`, `LoginURL`, `LoginWQURL`, `ProfileURL`) on `bot.Config` in `main.go`.
+   - **Slash Command Sync (optional):** Set `DISCORD_GUILD_ID` to register commands in one server for fast testing instead of globally. Set `DISCORD_DISABLE_COMMAND_SYNC=true` (or `1`) to skip command sync on startup.
+   - **Dedicated 101weiqi Account (recommended):** The bot automatically friends queried users to fetch non-Top-100 results and blocks lookups for `WEIQI_USERNAME`.
+   - **Cache & Output Paths (optional):** Defaults come from `bot.DefaultConfig()` (`CacheDir: "cache"`, `CacheFile: "cache/friends.txt"`, `HistogramFile: "cache/histogram.png"`, with parent directories created automatically). Set `HistogramFile` to `""` to render PNG histograms in memory without disk writes.
+   - **Help Message, Limits & URLs (optional):** Customize `HelpMessage`, `MaxConcurrentCommands`, `CommandCooldown`, `MaxFollowsPerHour`, timeouts, retry delays, or the 101weiqi URLs (`AttentionURL`, `HomeURL`, `LeaderboardURL`, `LoginURL`, `LoginWQURL`, `ProfileURL`) on `bot.Config` in `main.go`.
 4. Run the bot:
    ```sh
    go run .
@@ -55,22 +58,23 @@ Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot app
 
 ## Usage
 
-- `!profile <user> [-ftg]` — Displays a user's skill test results across all levels (15K–7D) along with highest level passed, perfect scores, and global leaderboard placements. Cannot be used on the bot's own 101weiqi account.
-- `!compare <user1> <user2> [-ftg]` — Compares two users side-by-side with Discord `diff` highlighting, head-to-head results (wins, losses, ties, no contest), and summary statistics.
-- `!help` — Displays the configured help message.
+- `/profile username:<user> [refresh] [truncate] [graph]` — Shows a user's skill test results across all levels (15K–7D) with highest level passed, perfect scores, and global leaderboard placements. Lookups for the bot's own 101weiqi account are blocked.
+- `/compare user1:<user1> user2:<user2> [refresh] [truncate] [graph]` — Compares two users side by side with Discord `diff` highlighting, head-to-head results (wins, losses, ties, no contest), and summary statistics.
+- `/help` — Sends the configured help message as an ephemeral reply.
 
-### Flags
+### Options
 
-Combine multiple flags into a single token (for example, `-fg` or `-ftg`):
-
-| Flag | Description |
-| :--- | :--- |
-| `-f` | Forces a refresh of the cached skill test leaderboards. |
-| `-t` | Truncates the per-level table to show only the summary. |
-| `-g` | Outputs completion-time histograms for the queried user(s). |
+| Option | Type | Description |
+| :--- | :--- | :--- |
+| `username` | String (required on `/profile`) | 101weiqi username to look up. |
+| `user1`, `user2` | String (required on `/compare`) | Two 101weiqi usernames to compare. |
+| `refresh` | Boolean (optional) | Forces a fresh fetch of the cached skill test leaderboards. |
+| `truncate` | Boolean (optional) | Hides per-level rows and shows only the summary. |
+| `graph` | Boolean (optional) | Attaches completion-time PNG histograms for the queried user(s). |
 
 ## Changelog
 
+- **2026-12-25:** Migrated Discord commands to slash interactions (`/profile`, `/compare`, `/help`), removed the privileged Message Content intent, added session recovery and command limits, and hardened input validation and histogram rendering.
 - **2026-12-24:** Committed `go.mod`/`go.sum`, moved credentials to environment variables (`DISCORD_BOT_TOKEN`, `WEIQI_USERNAME`, `WEIQI_PASSWORD`), replaced `log.Fatal` crashes in `bot` goroutines/handlers with error returns, closed retry HTTP response bodies, added mutex protection for caches, and added unit tests.
 - **2026-12-09:** Refactored the `bot` package to idiomatic Go, improved startup/cache error handling, updated `main.go` defaults, and refreshed the README.
 - **2025-11-18:** Unarchived 101weiqi-bot and added support for the updated 101weiqi.com interface.
@@ -80,10 +84,6 @@ Combine multiple flags into a single token (for example, `-fg` or `-ftg`):
 - **2025-02-18:** Added simple histograms, updated regex queries to support expanded character sets.
 - **2025-02-11:** Added caching and concurrency to mitigate rate limiting concerns and improve performance.
 - **2025-02-06:** Initial commit. Added login and friend request functions for retrieving skill test results outside of the global top 100.
-
-## To-Do
-
-- Slash command migration.
 
 ## Attributions
 
