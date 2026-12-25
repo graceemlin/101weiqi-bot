@@ -298,16 +298,16 @@ func (b *Bot) ensureUserFriended(message *discordgo.MessageCreate, session disco
 	if _, isCached := b.getUserIDFromFriendCache(username); isCached {
 		return true, nil
 	}
-	profileValid, resolvedID := b.validProfile(message, session, username)
-	if !profileValid {
-		return false, errInvalidProfile
+	page, err := b.validProfile(message, session, username)
+	if err != nil {
+		return false, err
 	}
-	if err := b.friend(ActionAddFriend, username, resolvedID); err != nil {
+	if err := b.friendWithCSRF(ActionAddFriend, username, page.userID, page); err != nil {
 		log.Printf("Error friending user %s: %v", username, err)
 		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
 		return false, err
 	}
-	if err := b.addToFriendCache(username, resolvedID); err != nil {
+	if err := b.addToFriendCache(username, page.userID); err != nil {
 		log.Printf("Warning: failed to save friend cache for %s: %v", username, err)
 	}
 	return false, nil
@@ -506,9 +506,16 @@ func compareStatistics(stat1, stat2 Statistic) (string, error) {
 	return "-  ", nil
 }
 
-func (b *Bot) lookupProfileUserID(username string) (string, error) {
+type profilePage struct {
+	userID                 string
+	csrfToken              string
+	csrfMiddlewareToken    string
+	hasCSRFMiddlewareToken bool
+}
+
+func (b *Bot) fetchProfilePage(username string) (profilePage, error) {
 	if b.client == nil {
-		return "", errors.New("HTTP client is not initialized")
+		return profilePage{}, errors.New("HTTP client is not initialized")
 	}
 
 	profileURL := b.profileURLFor(username)
@@ -516,38 +523,41 @@ func (b *Bot) lookupProfileUserID(username string) (string, error) {
 	// GET profile
 	response, err := b.client.Get(profileURL)
 	if err != nil {
-		return "", fmt.Errorf("fetching profile URL %s: %w", profileURL, err)
+		if response != nil && response.Body != nil {
+			response.Body.Close()
+		}
+		return profilePage{}, fmt.Errorf("fetching profile URL %s: %w", profileURL, err)
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, response.Body)
-		return "", fmt.Errorf("%w: %d %s", errProfileNotFound, response.StatusCode, response.Status)
+		return profilePage{}, fmt.Errorf("%w: %d %s", errProfileNotFound, response.StatusCode, response.Status)
 	}
 
 	// parse profile HTML
 	htmlDocument, err := goquery.NewDocumentFromReader(response.Body)
 	if err != nil {
-		return "", fmt.Errorf("parsing profile HTML: %w", err)
+		return profilePage{}, fmt.Errorf("parsing profile HTML: %w", err)
 	}
 
-	// extract the userid
-	userID, found := htmlDocument.Find(".staruser").Attr("userid")
-	if !found || userID == "" {
-		return "", errProfileIDAbsent
-	}
-
-	return userID, nil
+	page := profilePage{csrfToken: b.findCookieValue(response, "csrftoken")}
+	page.userID, _ = htmlDocument.Find(".staruser").Attr("userid")
+	page.csrfMiddlewareToken, page.hasCSRFMiddlewareToken = htmlDocument.Find("[name=csrfmiddlewaretoken]").Attr("value")
+	return page, nil
 }
 
-func (b *Bot) validProfile(message *discordgo.MessageCreate, session discordSender, username string) (bool, string) {
+func (b *Bot) validProfile(message *discordgo.MessageCreate, session discordSender, username string) (profilePage, error) {
 	// disallow self-lookup
 	if username == b.cfg.Username {
 		session.ChannelMessageSend(message.ChannelID, "You can see your own stats at https://www.101weiqi.com/guan/")
-		return false, ""
+		return profilePage{}, errInvalidProfile
 	}
 
-	userID, err := b.lookupProfileUserID(username)
+	page, err := b.fetchProfilePage(username)
+	if err == nil && page.userID == "" {
+		err = errProfileIDAbsent
+	}
 	if err != nil {
 		log.Printf("Error validating profile for %s: %v", username, err)
 		switch {
@@ -558,10 +568,10 @@ func (b *Bot) validProfile(message *discordgo.MessageCreate, session discordSend
 		default:
 			session.ChannelMessageSend(message.ChannelID, "Error fetching profile.")
 		}
-		return false, ""
+		return profilePage{}, fmt.Errorf("%w: %w", errInvalidProfile, err)
 	}
 
-	return true, userID
+	return page, nil
 }
 
 func popToLevel(popLevel int) string {
