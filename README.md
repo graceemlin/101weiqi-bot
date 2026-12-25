@@ -5,6 +5,7 @@
 
 A scraping tool for [Go](https://en.wikipedia.org/wiki/Go_(game)) puzzle skill test results
 
+[![CI](https://github.com/graceemlin/101weiqi-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/graceemlin/101weiqi-bot/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-00acc1?label=license&style=flat&labelColor=282c34&logo=open-source-initiative)](LICENSE)
 </div>
 
@@ -41,8 +42,8 @@ Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot app
    export WEIQI_PASSWORD="your-101weiqi-password"
    ```
    - **Dedicated 101weiqi Account (recommended):** The bot automatically friends queried users to fetch non-Top-100 results and disallows looking up `WEIQI_USERNAME` itself.
-   - **Cache & Output Paths (optional):** Configured in `main.go` with defaults `bot.CacheDir = "cache"`, `bot.CacheFile = "cache/friends.txt"`, and `bot.HistogramFile = "cache/histogram.png"` (parent directories are created automatically).
-   - **Help Message & URLs (optional):** Customize `bot.HelpMessage` in `main.go` if desired; 101weiqi URLs (`bot.AttentionURL`, `bot.HomeURL`, `bot.LeaderboardURL`, `bot.LoginURL`, `bot.LoginWQURL`, `bot.ProfileURL`) are preconfigured.
+   - **Cache & Output Paths (optional):** Defaults come from `bot.DefaultConfig()` (`CacheDir: "cache"`, `CacheFile: "cache/friends.txt"`, `HistogramFile: "cache/histogram.png"`, with parent directories created automatically) and can be customized on the `bot.Config` passed to `bot.New` in `main.go`.
+   - **Help Message, Retries & URLs (optional):** Customize `HelpMessage`, `RetryBaseDelay`, `RetryMaxDelay`, or the preconfigured 101weiqi URLs (`AttentionURL`, `HomeURL`, `LeaderboardURL`, `LoginURL`, `LoginWQURL`, `ProfileURL`) on `bot.Config` in `main.go`.
 4. Run the bot:
    ```sh
    go run .

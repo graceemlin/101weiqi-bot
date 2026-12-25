@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -14,11 +16,102 @@ import (
 const (
 	numSkillTestLevels    = 22
 	maxLeaderboardRetries = 5
+	maxRetryAfterSeconds  = int64(math.MaxInt64 / time.Second)
 )
 
-var leaderboardRetryDelay = 20 * time.Millisecond
+func isRetryableStatus(statusCode int) bool {
+	return statusCode == http.StatusRequestTimeout ||
+		statusCode == http.StatusTooManyRequests ||
+		(statusCode >= http.StatusInternalServerError && statusCode <= 599)
+}
 
-func concurrentLeaderboardRetrieval(cached bool) (map[int]string, error) {
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return 0
+	}
+	if secs, err := strconv.ParseInt(header, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		if secs >= maxRetryAfterSeconds {
+			return time.Duration(math.MaxInt64)
+		}
+		return time.Duration(secs) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) && secs > 0 {
+		return time.Duration(math.MaxInt64)
+	}
+	if t, err := http.ParseTime(header); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// leaderboardRetryDelay computes the wait before retry attempt (1-indexed)
+// using capped exponential backoff with equal jitter, honoring retryAfter
+// hints from 429/503 responses up to cfg.RetryMaxDelay.
+func (b *Bot) leaderboardRetryDelay(attempt int, retryAfter time.Duration) time.Duration {
+	base := b.cfg.RetryBaseDelay
+	maxDelay := b.cfg.RetryMaxDelay
+	if base <= 0 || maxDelay <= 0 {
+		return 0
+	}
+
+	ceiling := base
+	for i := 1; i < attempt; i++ {
+		if ceiling > maxDelay/2 {
+			ceiling = maxDelay
+			break
+		}
+		ceiling *= 2
+	}
+	if ceiling > maxDelay {
+		ceiling = maxDelay
+	}
+
+	// Equal jitter: [ceiling/2, ceiling] spreads concurrent retries while
+	// preserving a non-zero lower bound against tight retry loops.
+	half := ceiling / 2
+	jittered := half
+	if spread := ceiling - half; spread > 0 && b.randFloat64 != nil {
+		r := b.randFloat64()
+		if r < 0 {
+			r = 0
+		} else if r > 1 {
+			r = 1
+		}
+		jittered += time.Duration(r * float64(spread))
+		if jittered > ceiling {
+			jittered = ceiling
+		}
+	}
+
+	if retryAfter > 0 {
+		if retryAfter > maxDelay {
+			retryAfter = maxDelay
+		}
+		if retryAfter > jittered {
+			return retryAfter
+		}
+	}
+
+	return jittered
+}
+
+func (b *Bot) leaderboardURLFor(popLevel int) string {
+	base := b.cfg.LeaderboardURL
+	if base == "" {
+		base = defaultLeaderboardURL
+	}
+	if !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	return base + strconv.Itoa(popLevel) + "/"
+}
+
+func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error) {
 	var waitGroup sync.WaitGroup
 	leaderboards := make(map[int]string, numSkillTestLevels)
 	errs := make([]error, numSkillTestLevels+1)
@@ -34,7 +127,7 @@ func concurrentLeaderboardRetrieval(cached bool) (map[int]string, error) {
 			defer waitGroup.Done()
 
 			// fetch leaderboard text
-			leaderboardText, err := fetchLeaderboard(cached, popLevel)
+			leaderboardText, err := b.fetchLeaderboard(cached, popLevel)
 			if err != nil {
 				errs[popLevel] = fmt.Errorf("pop level %d: %w", popLevel, err)
 				return
@@ -58,33 +151,38 @@ func concurrentLeaderboardRetrieval(cached bool) (map[int]string, error) {
 	return leaderboards, nil
 }
 
-func fetchLeaderboard(cached bool, popLevel int) (string, error) {
+func (b *Bot) fetchLeaderboard(cached bool, popLevel int) (string, error) {
 	// check if a local copy of the leaderboard exists
 	if cached {
-		if cachedText, found := getLocalLeaderboard(popLevel); found {
+		if cachedText, found := b.getLocalLeaderboard(popLevel); found {
 			return cachedText, nil
 		}
 	}
 
-	if client == nil {
+	if b.client == nil {
 		return "", errors.New("HTTP client is not initialized")
 	}
 
 	// construct pop URL
-	popURL := LeaderboardURL + strconv.Itoa(popLevel) + "/"
+	popURL := b.leaderboardURLFor(popLevel)
 
 	var lastErr error
 	var lastStatus int
 	var lastStatusText string
+	var nextRetryAfter time.Duration
 
 	for attempt := 0; attempt <= maxLeaderboardRetries; attempt++ {
 		if attempt > 0 {
-			time.Sleep(leaderboardRetryDelay)
-			log.Printf("retrying %s after %v (attempt %d/%d)", popURL, leaderboardRetryDelay, attempt, maxLeaderboardRetries)
+			delay := b.leaderboardRetryDelay(attempt, nextRetryAfter)
+			log.Printf("retrying %s in %v (attempt %d/%d)", popURL, delay.Round(time.Millisecond), attempt, maxLeaderboardRetries)
+			if delay > 0 && b.sleep != nil {
+				b.sleep(delay)
+			}
 		}
+		nextRetryAfter = 0
 
 		// GET pop URL
-		response, err := client.Get(popURL)
+		response, err := b.client.Get(popURL)
 		if err != nil {
 			if response != nil && response.Body != nil {
 				response.Body.Close()
@@ -97,8 +195,19 @@ func fetchLeaderboard(cached bool, popLevel int) (string, error) {
 			lastErr = nil
 			lastStatus = response.StatusCode
 			lastStatusText = response.Status
+			var now time.Time
+			if b.now != nil {
+				now = b.now()
+			} else {
+				now = time.Now()
+			}
+			retryAfter := parseRetryAfter(response.Header.Get("Retry-After"), now)
 			_, _ = io.Copy(io.Discard, response.Body)
 			response.Body.Close()
+			if !isRetryableStatus(response.StatusCode) {
+				return "", fmt.Errorf("fetching pop URL %s returned status %d %s", popURL, lastStatus, lastStatusText)
+			}
+			nextRetryAfter = retryAfter
 			continue
 		}
 
@@ -111,7 +220,7 @@ func fetchLeaderboard(cached bool, popLevel int) (string, error) {
 
 		leaderboardText := string(responseBody)
 		// cache current leaderboard text
-		if cacheErr := addToSkillTestCache(popLevel, leaderboardText); cacheErr != nil {
+		if cacheErr := b.addToSkillTestCache(popLevel, leaderboardText); cacheErr != nil {
 			log.Printf("Warning: failed to cache leaderboard for pop %d: %v", popLevel, cacheErr)
 		}
 

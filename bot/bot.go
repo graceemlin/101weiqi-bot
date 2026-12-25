@@ -1,3 +1,5 @@
+// Package bot implements a Discord bot that scrapes, caches, and visualizes
+// Go puzzle skill test results from 101weiqi.com.
 package bot
 
 import (
@@ -5,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -18,66 +21,222 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+const (
+	defaultCacheDir       = "cache"
+	defaultCacheFile      = "cache/friends.txt"
+	defaultHistogramFile  = "cache/histogram.png"
+	defaultHelpMessage    = "Usage:\n!profile <username> [-ftg]\n!compare <user1> <user2> [-ftg]\nFlags: -f (refresh cache), -t (truncate output), -g (plot histogram)"
+	defaultAttentionURL   = "https://www.101weiqi.com/attionuser/"
+	defaultHomeURL        = "https://www.101weiqi.com/home/"
+	defaultLeaderboardURL = "https://www.101weiqi.com/guan/pop/"
+	defaultLoginURL       = "https://www.101weiqi.com/login/"
+	defaultLoginWQURL     = "https://www.101weiqi.com/wq/login/"
+	defaultProfileURL     = "https://www.101weiqi.com/u/"
+
+	defaultHTTPTimeout    = 30 * time.Second
+	defaultRetryBaseDelay = 100 * time.Millisecond
+	defaultRetryMaxDelay  = 2 * time.Second
+)
+
+// Config holds configuration for a 101weiqi Discord bot instance.
+type Config struct {
+	// BotToken is the Discord bot authentication token.
+	BotToken string
+	// Username is the 101weiqi account username.
+	Username string
+	// Password is the 101weiqi account password.
+	Password string
+
+	// CacheDir is the directory path where leaderboard caches are saved.
+	// An empty value disables disk persistence of leaderboard caches.
+	CacheDir string
+	// CacheFile is the file path for persisting friend username-to-userID mappings.
+	// An empty value disables disk persistence of the friend cache.
+	CacheFile string
+	// HistogramFile is the file path for histogram plot output.
+	// If empty, commands invoked with -g report a histogram error.
+	HistogramFile string
+	// HelpMessage is the text sent in response to !help.
+	// If empty, DefaultConfig populates a standard usage message.
+	HelpMessage string
+
+	// AttentionURL is the 101weiqi friend request endpoint URL.
+	AttentionURL string
+	// HomeURL is the 101weiqi homepage URL.
+	HomeURL string
+	// LeaderboardURL is the 101weiqi skill test leaderboard URL prefix.
+	LeaderboardURL string
+	// LoginURL is the 101weiqi login page URL.
+	LoginURL string
+	// LoginWQURL is the 101weiqi login endpoint URL.
+	LoginWQURL string
+	// ProfileURL is the 101weiqi user profile URL prefix.
+	ProfileURL string
+
+	// RetryBaseDelay is the initial delay ceiling before the first leaderboard retry.
+	// Subsequent retries back off exponentially with jitter up to RetryMaxDelay.
+	// Zero uses the default (100ms, capped to RetryMaxDelay if smaller).
+	RetryBaseDelay time.Duration
+	// RetryMaxDelay caps the backoff delay between leaderboard retries.
+	// Zero uses the default (2s).
+	RetryMaxDelay time.Duration
+
+	// HTTPTimeout is the timeout applied to HTTP requests when HTTPClient is nil.
+	// Zero uses the default (30s).
+	HTTPTimeout time.Duration
+	// HTTPClient optionally overrides the HTTP client (primarily for testing).
+	// A non-nil Jar is required for authenticated sessions (Init and command handling).
+	HTTPClient *http.Client
+}
+
+// DefaultConfig returns a Config populated with standard 101weiqi URLs,
+// local cache paths, help text, and retry/timeout defaults.
+func DefaultConfig() Config {
+	return Config{
+		CacheDir:       defaultCacheDir,
+		CacheFile:      defaultCacheFile,
+		HistogramFile:  defaultHistogramFile,
+		HelpMessage:    defaultHelpMessage,
+		AttentionURL:   defaultAttentionURL,
+		HomeURL:        defaultHomeURL,
+		LeaderboardURL: defaultLeaderboardURL,
+		LoginURL:       defaultLoginURL,
+		LoginWQURL:     defaultLoginWQURL,
+		ProfileURL:     defaultProfileURL,
+		RetryBaseDelay: defaultRetryBaseDelay,
+		RetryMaxDelay:  defaultRetryMaxDelay,
+		HTTPTimeout:    defaultHTTPTimeout,
+	}
+}
+
+func (c Config) withDefaults() (Config, error) {
+	if c.HTTPTimeout < 0 {
+		return Config{}, fmt.Errorf("HTTPTimeout must be non-negative, got %v", c.HTTPTimeout)
+	}
+	if c.RetryBaseDelay < 0 {
+		return Config{}, fmt.Errorf("RetryBaseDelay must be non-negative, got %v", c.RetryBaseDelay)
+	}
+	if c.RetryMaxDelay < 0 {
+		return Config{}, fmt.Errorf("RetryMaxDelay must be non-negative, got %v", c.RetryMaxDelay)
+	}
+
+	if c.AttentionURL == "" {
+		c.AttentionURL = defaultAttentionURL
+	}
+	if c.HomeURL == "" {
+		c.HomeURL = defaultHomeURL
+	}
+	if c.LeaderboardURL == "" {
+		c.LeaderboardURL = defaultLeaderboardURL
+	}
+	if c.LoginURL == "" {
+		c.LoginURL = defaultLoginURL
+	}
+	if c.LoginWQURL == "" {
+		c.LoginWQURL = defaultLoginWQURL
+	}
+	if c.ProfileURL == "" {
+		c.ProfileURL = defaultProfileURL
+	}
+	if c.HTTPTimeout == 0 {
+		c.HTTPTimeout = defaultHTTPTimeout
+	}
+	if c.RetryMaxDelay == 0 {
+		c.RetryMaxDelay = defaultRetryMaxDelay
+	}
+	if c.RetryBaseDelay == 0 {
+		c.RetryBaseDelay = min(defaultRetryBaseDelay, c.RetryMaxDelay)
+	}
+	if c.RetryMaxDelay < c.RetryBaseDelay {
+		c.RetryMaxDelay = c.RetryBaseDelay
+	}
+
+	return c, nil
+}
+
 type discordSender interface {
 	ChannelMessageSend(channelID, content string, options ...discordgo.RequestOption) (*discordgo.Message, error)
 	ChannelFileSend(channelID, name string, r io.Reader, options ...discordgo.RequestOption) (*discordgo.Message, error)
 }
 
-var (
-	// BotToken is the Discord bot authentication token.
-	BotToken string
-	// LoginURL is the 101weiqi login page URL.
-	LoginURL string
-	// LoginWQURL is the 101weiqi login endpoint URL.
-	LoginWQURL string
-	// HomeURL is the 101weiqi homepage URL.
-	HomeURL string
-	// CacheDir is the directory path where leaderboard caches are saved.
-	CacheDir string
-	// HelpMessage is the text sent in response to !help.
-	HelpMessage string
+// Bot manages 101weiqi HTTP sessions, caches, and Discord command handling.
+type Bot struct {
+	cfg    Config
+	client *http.Client
 
-	client  *http.Client
 	loginMu sync.Mutex
-)
 
-// Init initializes the HTTP client with a cookie jar, logs in to 101weiqi, and loads caches.
-func Init() error {
-	// create a cookiejar to store cookies
-	jar, err := cookiejar.New(nil)
+	friendCacheMu sync.RWMutex
+	cachedFriends map[string]string
+
+	skillTestCacheMu sync.RWMutex
+	skillTestCaches  map[int]string
+
+	graphMu sync.Mutex
+
+	sleep       func(time.Duration)
+	now         func() time.Time
+	randFloat64 func() float64
+}
+
+// New constructs a Bot from cfg, initializing its HTTP client and in-memory caches.
+// Call Init before Run to authenticate with 101weiqi and load persisted caches.
+func New(cfg Config) (*Bot, error) {
+	resolved, err := cfg.withDefaults()
 	if err != nil {
-		return fmt.Errorf("creating cookiejar: %w", err)
+		return nil, err
 	}
 
-	// set Jar field of Client struct to newly created cookiejar
-	client = &http.Client{
-		Jar:     jar,
-		Timeout: 30 * time.Second,
+	httpClient := resolved.HTTPClient
+	if httpClient == nil {
+		// create a cookiejar to store cookies
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			return nil, fmt.Errorf("creating cookiejar: %w", err)
+		}
+		// set Jar field of Client struct to newly created cookiejar
+		httpClient = &http.Client{
+			Jar:     jar,
+			Timeout: resolved.HTTPTimeout,
+		}
 	}
 
+	return &Bot{
+		cfg:             resolved,
+		client:          httpClient,
+		cachedFriends:   make(map[string]string),
+		skillTestCaches: make(map[int]string),
+		sleep:           time.Sleep,
+		now:             time.Now,
+		randFloat64:     rand.Float64,
+	}, nil
+}
+
+// Init authenticates with 101weiqi and loads persisted friend and leaderboard caches.
+func (b *Bot) Init() error {
 	// initial 101weiqi login
-	if err := login(); err != nil {
+	if err := b.login(); err != nil {
 		return fmt.Errorf("initial 101weiqi login: %w", err)
 	}
 
 	// initialize cache, populate cache
-	friendCacheMu.Lock()
-	cachedFriendsMap = make(map[string]string)
-	friendCacheMu.Unlock()
-	if err := loadFriendCache(); err != nil {
+	b.friendCacheMu.Lock()
+	b.cachedFriends = make(map[string]string)
+	b.friendCacheMu.Unlock()
+	if err := b.loadFriendCache(); err != nil {
 		return fmt.Errorf("loading friend cache: %w", err)
 	}
 
 	// initialize skill test caches, populate caches
-	skillTestCacheMu.Lock()
-	skillTestCaches = make(map[int]string)
-	skillTestCacheMu.Unlock()
-	if CacheDir != "" {
-		if err := os.MkdirAll(CacheDir, 0o755); err != nil {
+	b.skillTestCacheMu.Lock()
+	b.skillTestCaches = make(map[int]string)
+	b.skillTestCacheMu.Unlock()
+	if b.cfg.CacheDir != "" {
+		if err := os.MkdirAll(b.cfg.CacheDir, 0o755); err != nil {
 			return fmt.Errorf("creating cache directory: %w", err)
 		}
 	}
-	if err := loadSkillTestCaches(); err != nil {
+	if err := b.loadSkillTestCaches(); err != nil {
 		return fmt.Errorf("loading skill test caches: %w", err)
 	}
 
@@ -85,15 +244,19 @@ func Init() error {
 }
 
 // Run starts the Discord bot session and blocks until an OS interruption signal is received.
-func Run() error {
+func (b *Bot) Run() error {
+	if strings.TrimSpace(b.cfg.BotToken) == "" {
+		return errors.New("Discord bot token is required")
+	}
+
 	// create a Discord session
-	session, err := discordgo.New("Bot " + BotToken)
+	session, err := discordgo.New("Bot " + b.cfg.BotToken)
 	if err != nil {
 		return fmt.Errorf("creating Discord session: %w", err)
 	}
 
 	// add an event handler
-	session.AddHandler(newMessage)
+	session.AddHandler(b.newMessage)
 	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent
 
 	// open session
@@ -113,11 +276,11 @@ func Run() error {
 	return nil
 }
 
-func hasSessionCookie(homeURL *url.URL) bool {
-	if client == nil || client.Jar == nil {
+func (b *Bot) hasSessionCookie(homeURL *url.URL) bool {
+	if b.client == nil || b.client.Jar == nil {
 		return false
 	}
-	for _, cookie := range client.Jar.Cookies(homeURL) {
+	for _, cookie := range b.client.Jar.Cookies(homeURL) {
 		if cookie.Name == "sessionid" {
 			return true
 		}
@@ -125,46 +288,50 @@ func hasSessionCookie(homeURL *url.URL) bool {
 	return false
 }
 
-func ensureSession() error {
-	homeURLObject, err := url.Parse(HomeURL)
+func (b *Bot) ensureSession() error {
+	if b.client == nil || b.client.Jar == nil {
+		return errors.New("HTTP client cookie jar is not initialized")
+	}
+
+	homeURLObject, err := url.Parse(b.cfg.HomeURL)
 	if err != nil {
 		return fmt.Errorf("parsing 101weiqi homepage URL: %w", err)
 	}
 
-	if hasSessionCookie(homeURLObject) {
+	if b.hasSessionCookie(homeURLObject) {
 		return nil
 	}
 
-	loginMu.Lock()
-	defer loginMu.Unlock()
+	b.loginMu.Lock()
+	defer b.loginMu.Unlock()
 
-	if hasSessionCookie(homeURLObject) {
+	if b.hasSessionCookie(homeURLObject) {
 		return nil
 	}
 
 	// note when new sessions are needed
 	log.Println("101weiqi session expired; starting new session")
 
-	if err := login(); err != nil {
+	if err := b.login(); err != nil {
 		return err
 	}
 
-	if !hasSessionCookie(homeURLObject) {
+	if !b.hasSessionCookie(homeURLObject) {
 		return errors.New("sessionid cookie not present after login")
 	}
 
 	return nil
 }
 
-func newMessage(session *discordgo.Session, message *discordgo.MessageCreate) {
+func (b *Bot) newMessage(session *discordgo.Session, message *discordgo.MessageCreate) {
 	var botUserID string
 	if session != nil && session.State != nil && session.State.User != nil {
 		botUserID = session.State.User.ID
 	}
-	handleMessage(session, botUserID, message)
+	b.handleMessage(session, botUserID, message)
 }
 
-func handleMessage(session discordSender, botUserID string, message *discordgo.MessageCreate) {
+func (b *Bot) handleMessage(session discordSender, botUserID string, message *discordgo.MessageCreate) {
 	if message == nil || message.Author == nil {
 		return
 	}
@@ -181,12 +348,12 @@ func handleMessage(session discordSender, botUserID string, message *discordgo.M
 
 	switch fields[0] {
 	case "!help":
-		if _, err := session.ChannelMessageSend(message.ChannelID, HelpMessage); err != nil {
+		if _, err := session.ChannelMessageSend(message.ChannelID, b.cfg.HelpMessage); err != nil {
 			log.Println("Error sending help message:", err)
 		}
 		return
 	case "!profile", "!compare":
-		if err := ensureSession(); err != nil {
+		if err := b.ensureSession(); err != nil {
 			log.Println("Error refreshing 101weiqi session:", err)
 			if _, sendErr := session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :("); sendErr != nil {
 				log.Println("Error sending session failure message:", sendErr)
@@ -199,8 +366,8 @@ func handleMessage(session discordSender, botUserID string, message *discordgo.M
 
 	switch fields[0] {
 	case "!profile":
-		getProfileStats(message, session)
+		b.getProfileStats(message, session)
 	case "!compare":
-		getComparisonStats(message, session)
+		b.getComparisonStats(message, session)
 	}
 }

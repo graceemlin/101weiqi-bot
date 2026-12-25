@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -56,61 +57,11 @@ func makeMessage(authorID, content string) *discordgo.MessageCreate {
 	}
 }
 
-func setupHandlerEnv(t *testing.T, handler http.Handler, loggedIn bool) *httptest.Server {
+func setupHandlerBot(t *testing.T, handler http.Handler, loggedIn bool) *Bot {
 	t.Helper()
 
-	origClient := client
-	origHome := HomeURL
-	origLogin := LoginURL
-	origLoginWQ := LoginWQURL
-	origProfile := ProfileURL
-	origAttention := AttentionURL
-	origLeaderboard := LeaderboardURL
-	origUsername := Username
-	origPassword := Password
-	origHelp := HelpMessage
-	origCacheDir := CacheDir
-	origCacheFile := CacheFile
-	origHistogram := HistogramFile
-	origRetryDelay := leaderboardRetryDelay
-
-	friendCacheMu.Lock()
-	origFriends := cachedFriendsMap
-	cachedFriendsMap = make(map[string]string)
-	friendCacheMu.Unlock()
-
-	skillTestCacheMu.Lock()
-	origSkill := skillTestCaches
-	skillTestCaches = make(map[int]string)
-	skillTestCacheMu.Unlock()
-
 	srv := httptest.NewServer(handler)
-
-	t.Cleanup(func() {
-		srv.Close()
-		client = origClient
-		HomeURL = origHome
-		LoginURL = origLogin
-		LoginWQURL = origLoginWQ
-		ProfileURL = origProfile
-		AttentionURL = origAttention
-		LeaderboardURL = origLeaderboard
-		Username = origUsername
-		Password = origPassword
-		HelpMessage = origHelp
-		CacheDir = origCacheDir
-		CacheFile = origCacheFile
-		HistogramFile = origHistogram
-		leaderboardRetryDelay = origRetryDelay
-
-		friendCacheMu.Lock()
-		cachedFriendsMap = origFriends
-		friendCacheMu.Unlock()
-
-		skillTestCacheMu.Lock()
-		skillTestCaches = origSkill
-		skillTestCacheMu.Unlock()
-	})
+	t.Cleanup(srv.Close)
 
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -125,43 +76,48 @@ func setupHandlerEnv(t *testing.T, handler http.Handler, loggedIn bool) *httptes
 	}
 
 	dir := t.TempDir()
-	client = &http.Client{Jar: jar}
-	HomeURL = srv.URL + "/home/"
-	LoginURL = srv.URL + "/login/"
-	LoginWQURL = srv.URL + "/wq/login/"
-	ProfileURL = srv.URL + "/u/"
-	AttentionURL = srv.URL + "/attionuser/"
-	LeaderboardURL = srv.URL + "/guan/pop/"
-	Username = "botaccount"
-	Password = "secret"
-	HelpMessage = "test-help-text"
-	CacheDir = filepath.Join(dir, "cache")
-	CacheFile = filepath.Join(CacheDir, "friends.txt")
-	HistogramFile = filepath.Join(CacheDir, "histogram.png")
-	leaderboardRetryDelay = 0
-
-	return srv
+	cacheDir := filepath.Join(dir, "cache")
+	b, err := New(Config{
+		Username:       "botaccount",
+		Password:       "secret",
+		HelpMessage:    "test-help-text",
+		CacheDir:       cacheDir,
+		CacheFile:      filepath.Join(cacheDir, "friends.txt"),
+		HistogramFile:  filepath.Join(cacheDir, "histogram.png"),
+		HomeURL:        srv.URL + "/home/",
+		LoginURL:       srv.URL + "/login/",
+		LoginWQURL:     srv.URL + "/wq/login/",
+		ProfileURL:     srv.URL + "/u/",
+		AttentionURL:   srv.URL + "/attionuser/",
+		LeaderboardURL: srv.URL + "/guan/pop/",
+		HTTPClient:     &http.Client{Jar: jar},
+	})
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	b.sleep = func(time.Duration) {}
+	return b
 }
 
-func seedCachedLeaderboards(t *testing.T, content string) {
+func seedCachedLeaderboards(t *testing.T, b *Bot, content string) {
 	t.Helper()
-	skillTestCacheMu.Lock()
-	defer skillTestCacheMu.Unlock()
+	b.skillTestCacheMu.Lock()
+	defer b.skillTestCacheMu.Unlock()
 	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
-		skillTestCaches[lvl] = content
+		b.skillTestCaches[lvl] = content
 	}
 }
 
 func TestHandleMessage_FilteringAndSessionGuards(t *testing.T) {
 	var httpCalls atomic.Int32
-	setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		httpCalls.Add(1)
 		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
 	}), false)
 
 	t.Run("ignores own messages", func(t *testing.T) {
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("bot-id", "!help"))
+		b.handleMessage(sender, "bot-id", makeMessage("bot-id", "!help"))
 		if len(sender.messages) != 0 || httpCalls.Load() != 0 {
 			t.Errorf("expected no replies or HTTP calls for bot's own message; got msgs=%v calls=%d", sender.messages, httpCalls.Load())
 		}
@@ -169,7 +125,7 @@ func TestHandleMessage_FilteringAndSessionGuards(t *testing.T) {
 
 	t.Run("ignores unrelated chat without triggering login", func(t *testing.T) {
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "hello everyone"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "hello everyone"))
 		if len(sender.messages) != 0 || httpCalls.Load() != 0 {
 			t.Errorf("expected unrelated message to make 0 replies and 0 HTTP calls; got msgs=%v calls=%d", sender.messages, httpCalls.Load())
 		}
@@ -177,7 +133,7 @@ func TestHandleMessage_FilteringAndSessionGuards(t *testing.T) {
 
 	t.Run("!help succeeds without 101weiqi session", func(t *testing.T) {
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!help"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!help"))
 		if len(sender.messages) != 1 || sender.messages[0] != "test-help-text" {
 			t.Errorf("messages = %v, want [test-help-text]", sender.messages)
 		}
@@ -188,7 +144,7 @@ func TestHandleMessage_FilteringAndSessionGuards(t *testing.T) {
 
 	t.Run("re-login failure replies cleanly instead of crashing", func(t *testing.T) {
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice"))
 		if len(sender.messages) != 1 || !strings.Contains(sender.messages[0], "cookies aren't cookie-ing") {
 			t.Errorf("expected cookie failure reply, got %v", sender.messages)
 		}
@@ -198,12 +154,12 @@ func TestHandleMessage_FilteringAndSessionGuards(t *testing.T) {
 func TestHandleMessage_ProfileOrchestration(t *testing.T) {
 	t.Run("disallows self-lookup without HTTP call", func(t *testing.T) {
 		var httpCalls atomic.Int32
-		setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			httpCalls.Add(1)
 		}), true)
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!profile botaccount"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile botaccount"))
 		if len(sender.messages) != 1 || !strings.Contains(sender.messages[0], "101weiqi.com/guan/") {
 			t.Errorf("expected self-lookup warning, got %v", sender.messages)
 		}
@@ -214,17 +170,17 @@ func TestHandleMessage_ProfileOrchestration(t *testing.T) {
 
 	t.Run("cached user with extra spaces uses cache without panic or HTTP calls", func(t *testing.T) {
 		var httpCalls atomic.Int32
-		setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			httpCalls.Add(1)
 		}), true)
 
-		if err := addToFriendCache("alice", "101"); err != nil {
+		if err := b.addToFriendCache("alice", "101"); err != nil {
 			t.Fatalf("addToFriendCache: %v", err)
 		}
-		seedCachedLeaderboards(t, `"alice", a b c d e 10, g 25,`)
+		seedCachedLeaderboards(t, b, `"alice", a b c d e 10, g 25,`)
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!profile   alice   "))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile   alice   "))
 		if httpCalls.Load() != 0 {
 			t.Errorf("cached profile lookup made %d HTTP calls, want 0", httpCalls.Load())
 		}
@@ -235,7 +191,7 @@ func TestHandleMessage_ProfileOrchestration(t *testing.T) {
 
 	t.Run("-f refreshes leaderboards and -g uploads histogram", func(t *testing.T) {
 		var leaderboardHits atomic.Int32
-		setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/guan/pop/") {
 				leaderboardHits.Add(1)
 				fmt.Fprint(w, `"alice", a b c d e 10, g 30,`)
@@ -244,32 +200,32 @@ func TestHandleMessage_ProfileOrchestration(t *testing.T) {
 			http.NotFound(w, r)
 		}), true)
 
-		if err := addToFriendCache("alice", "101"); err != nil {
+		if err := b.addToFriendCache("alice", "101"); err != nil {
 			t.Fatalf("addToFriendCache: %v", err)
 		}
-		seedCachedLeaderboards(t, "stale-cache")
+		seedCachedLeaderboards(t, b, "stale-cache")
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice -fg"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice -fg"))
 		if leaderboardHits.Load() != numSkillTestLevels {
 			t.Errorf("leaderboard hits = %d, want %d", leaderboardHits.Load(), numSkillTestLevels)
 		}
 		if len(sender.messages) != 2 || !strings.Contains(sender.messages[0], "Fetching updated") || !strings.Contains(sender.messages[1], "10/10") {
 			t.Errorf("unexpected messages: %v", sender.messages)
 		}
-		if len(sender.files) != 1 || sender.files[0].size == 0 {
-			t.Errorf("expected 1 non-empty histogram file upload, got %+v", sender.files)
+		if len(sender.files) != 1 || sender.files[0].size == 0 || sender.files[0].name != "histogram.png" {
+			t.Errorf("expected 1 non-empty histogram.png upload, got %+v", sender.files)
 		}
 	})
 
 	t.Run("invalid and duplicate flags report both errors without HTTP calls", func(t *testing.T) {
 		var httpCalls atomic.Int32
-		setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			httpCalls.Add(1)
 		}), true)
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice -ffx"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice -ffx"))
 		joined := strings.Join(sender.messages, "\n")
 		for _, want := range []string{"Usage: !profile", "Valid flags only", "Duplicate flags"} {
 			if !strings.Contains(joined, want) {
@@ -282,7 +238,7 @@ func TestHandleMessage_ProfileOrchestration(t *testing.T) {
 	})
 
 	t.Run("friend failure aborts and does not pollute friend cache", func(t *testing.T) {
-		setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/u/newuser/":
 				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-1", Path: "/"})
@@ -295,26 +251,26 @@ func TestHandleMessage_ProfileOrchestration(t *testing.T) {
 		}), true)
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!profile newuser"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile newuser"))
 		if len(sender.messages) != 1 || !strings.Contains(sender.messages[0], "Error adding newuser to friends list") {
 			t.Errorf("expected friend failure reply, got %v", sender.messages)
 		}
-		if _, cached := getUserIDFromFriendCache("newuser"); cached {
+		if _, cached := b.getUserIDFromFriendCache("newuser"); cached {
 			t.Errorf("newuser should NOT be cached when friending failed")
 		}
 	})
 
 	t.Run("leaderboard failure replies gracefully without crashing", func(t *testing.T) {
-		setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "upstream down", http.StatusBadGateway)
 		}), true)
 
-		if err := addToFriendCache("alice", "101"); err != nil {
+		if err := b.addToFriendCache("alice", "101"); err != nil {
 			t.Fatalf("addToFriendCache: %v", err)
 		}
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice -f"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice -f"))
 		if len(sender.messages) != 2 || !strings.Contains(sender.messages[1], "Error fetching skill test leaderboards") {
 			t.Errorf("expected leaderboard error reply, got %v", sender.messages)
 		}
@@ -324,7 +280,7 @@ func TestHandleMessage_ProfileOrchestration(t *testing.T) {
 func TestHandleMessage_CompareOrchestration(t *testing.T) {
 	t.Run("uncached second user is friended and refreshes leaderboards", func(t *testing.T) {
 		var friendPostCount, leaderboardHits atomic.Int32
-		setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case r.URL.Path == "/u/bob/":
 				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-bob", Path: "/"})
@@ -340,20 +296,20 @@ func TestHandleMessage_CompareOrchestration(t *testing.T) {
 			}
 		}), true)
 
-		if err := addToFriendCache("alice", "101"); err != nil {
+		if err := b.addToFriendCache("alice", "101"); err != nil {
 			t.Fatalf("addToFriendCache: %v", err)
 		}
-		seedCachedLeaderboards(t, "stale-without-bob")
+		seedCachedLeaderboards(t, b, "stale-without-bob")
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!compare alice bob -t"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!compare alice bob -t"))
 		if friendPostCount.Load() != 1 {
 			t.Errorf("friend POST count = %d, want 1", friendPostCount.Load())
 		}
 		if leaderboardHits.Load() != numSkillTestLevels {
 			t.Errorf("expected fresh leaderboard fetch when second user is uncached; got %d hits", leaderboardHits.Load())
 		}
-		if id, ok := getUserIDFromFriendCache("bob"); !ok || id != "202" {
+		if id, ok := b.getUserIDFromFriendCache("bob"); !ok || id != "202" {
 			t.Errorf("bob cache entry = (%q, %v), want (202, true)", id, ok)
 		}
 		if len(sender.messages) != 2 || !strings.Contains(sender.messages[1], "+ Wins: 22") {
@@ -363,19 +319,19 @@ func TestHandleMessage_CompareOrchestration(t *testing.T) {
 
 	t.Run("missing second user aborts before fetching leaderboards", func(t *testing.T) {
 		var leaderboardHits atomic.Int32
-		setupHandlerEnv(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/guan/pop/") {
 				leaderboardHits.Add(1)
 			}
 			http.NotFound(w, r)
 		}), true)
 
-		if err := addToFriendCache("alice", "101"); err != nil {
+		if err := b.addToFriendCache("alice", "101"); err != nil {
 			t.Fatalf("addToFriendCache: %v", err)
 		}
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!compare alice ghost"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!compare alice ghost"))
 		if leaderboardHits.Load() != 0 {
 			t.Errorf("should not fetch leaderboards after invalid user; got %d hits", leaderboardHits.Load())
 		}
@@ -386,10 +342,10 @@ func TestHandleMessage_CompareOrchestration(t *testing.T) {
 	})
 
 	t.Run("bad flag prefix returns full two-user usage string", func(t *testing.T) {
-		setupHandlerEnv(t, http.NotFoundHandler(), true)
+		b := setupHandlerBot(t, http.NotFoundHandler(), true)
 
 		sender := &fakeSender{}
-		handleMessage(sender, "bot-id", makeMessage("user-1", "!compare alice bob fg"))
+		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!compare alice bob fg"))
 		if len(sender.messages) != 1 || sender.messages[0] != "Usage: !compare <101weiqi_username> <101weiqi_username> <flag>" {
 			t.Errorf("unexpected usage message: %v", sender.messages)
 		}

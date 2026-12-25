@@ -7,27 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 )
 
-// CacheFile is the file path for persisting friend username-to-userID mappings.
-var CacheFile string
-
-var (
-	friendCacheMu    sync.RWMutex
-	cachedFriendsMap map[string]string
-
-	skillTestCacheMu sync.RWMutex
-	skillTestCaches  map[int]string
-)
-
-func loadFriendCache() error {
-	if CacheFile == "" {
+func (b *Bot) loadFriendCache() error {
+	if b.cfg.CacheFile == "" {
 		return nil
 	}
 
 	// open cache file
-	friendFile, err := os.Open(CacheFile)
+	friendFile, err := os.Open(b.cfg.CacheFile)
 	if err != nil {
 		if os.IsNotExist(err) {
 			log.Println("No cache file to load.")
@@ -58,31 +46,31 @@ func loadFriendCache() error {
 		return fmt.Errorf("reading friend cache file: %w", err)
 	}
 
-	friendCacheMu.Lock()
-	if cachedFriendsMap == nil {
-		cachedFriendsMap = make(map[string]string, len(loaded))
+	b.friendCacheMu.Lock()
+	if b.cachedFriends == nil {
+		b.cachedFriends = make(map[string]string, len(loaded))
 	}
 	for username, userID := range loaded {
-		cachedFriendsMap[username] = userID
+		b.cachedFriends[username] = userID
 	}
-	friendCacheMu.Unlock()
+	b.friendCacheMu.Unlock()
 
 	return nil
 }
 
-func saveFriendCacheLocked() error {
-	if CacheFile == "" {
+func (b *Bot) saveFriendCacheLocked() error {
+	if b.cfg.CacheFile == "" {
 		return nil
 	}
 
 	// ensure parent directory exists
-	tempDirectory := filepath.Dir(CacheFile)
+	tempDirectory := filepath.Dir(b.cfg.CacheFile)
 	if err := os.MkdirAll(tempDirectory, 0o755); err != nil {
 		return fmt.Errorf("creating friend cache directory: %w", err)
 	}
 
 	// create a temporary file
-	tempFriendCache, err := os.CreateTemp(tempDirectory, filepath.Base(CacheFile)+".tmp.*")
+	tempFriendCache, err := os.CreateTemp(tempDirectory, filepath.Base(b.cfg.CacheFile)+".tmp.*")
 	if err != nil {
 		return fmt.Errorf("creating temporary friend cache file: %w", err)
 	}
@@ -96,7 +84,7 @@ func saveFriendCacheLocked() error {
 
 	// write updated friend information to the temp file
 	friendWriter := bufio.NewWriter(tempFriendCache)
-	for username, userID := range cachedFriendsMap {
+	for username, userID := range b.cachedFriends {
 		if _, err := fmt.Fprintf(friendWriter, "%s:%s\n", username, userID); err != nil {
 			_ = tempFriendCache.Close()
 			return fmt.Errorf("writing friend cache entry: %w", err)
@@ -112,7 +100,7 @@ func saveFriendCacheLocked() error {
 	}
 
 	// replace the cache file with the temp file
-	if err := os.Rename(tempPath, CacheFile); err != nil {
+	if err := os.Rename(tempPath, b.cfg.CacheFile); err != nil {
 		return fmt.Errorf("renaming temporary friend cache file: %w", err)
 	}
 	cleanupTemp = false
@@ -120,31 +108,31 @@ func saveFriendCacheLocked() error {
 	return nil
 }
 
-func getUserIDFromFriendCache(username string) (string, bool) {
-	friendCacheMu.RLock()
-	defer friendCacheMu.RUnlock()
-	userID, found := cachedFriendsMap[username]
+func (b *Bot) getUserIDFromFriendCache(username string) (string, bool) {
+	b.friendCacheMu.RLock()
+	defer b.friendCacheMu.RUnlock()
+	userID, found := b.cachedFriends[username]
 	return userID, found
 }
 
-func addToFriendCache(username, userID string) error {
-	friendCacheMu.Lock()
-	defer friendCacheMu.Unlock()
-	if cachedFriendsMap == nil {
-		cachedFriendsMap = make(map[string]string)
+func (b *Bot) addToFriendCache(username, userID string) error {
+	b.friendCacheMu.Lock()
+	defer b.friendCacheMu.Unlock()
+	if b.cachedFriends == nil {
+		b.cachedFriends = make(map[string]string)
 	}
-	cachedFriendsMap[username] = userID
-	return saveFriendCacheLocked()
+	b.cachedFriends[username] = userID
+	return b.saveFriendCacheLocked()
 }
 
-func loadSkillTestCaches() error {
-	if CacheDir == "" {
+func (b *Bot) loadSkillTestCaches() error {
+	if b.cfg.CacheDir == "" {
 		return nil
 	}
 
 	loaded := make(map[int]string, numSkillTestLevels)
 	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
-		cachePath := filepath.Join(CacheDir, fmt.Sprintf("pop_%d.txt", popLevel))
+		cachePath := filepath.Join(b.cfg.CacheDir, fmt.Sprintf("pop_%d.txt", popLevel))
 
 		data, err := os.ReadFile(cachePath)
 		if err != nil {
@@ -158,31 +146,31 @@ func loadSkillTestCaches() error {
 		loaded[popLevel] = string(data)
 	}
 
-	skillTestCacheMu.Lock()
-	if skillTestCaches == nil {
-		skillTestCaches = make(map[int]string, len(loaded))
+	b.skillTestCacheMu.Lock()
+	if b.skillTestCaches == nil {
+		b.skillTestCaches = make(map[int]string, len(loaded))
 	}
 	for popLevel, text := range loaded {
-		skillTestCaches[popLevel] = text
+		b.skillTestCaches[popLevel] = text
 	}
-	skillTestCacheMu.Unlock()
+	b.skillTestCacheMu.Unlock()
 
 	return nil
 }
 
-func saveSkillTestCache(popLevel int, leaderboardText string) error {
-	if CacheDir == "" {
+func (b *Bot) saveSkillTestCache(popLevel int, leaderboardText string) error {
+	if b.cfg.CacheDir == "" {
 		return nil
 	}
 
-	if err := os.MkdirAll(CacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(b.cfg.CacheDir, 0o755); err != nil {
 		return fmt.Errorf("creating leaderboard cache directory: %w", err)
 	}
 
-	cachePath := filepath.Join(CacheDir, fmt.Sprintf("pop_%d.txt", popLevel))
+	cachePath := filepath.Join(b.cfg.CacheDir, fmt.Sprintf("pop_%d.txt", popLevel))
 
 	// create temp leaderboard cache file
-	tempSkillTestFile, err := os.CreateTemp(CacheDir, fmt.Sprintf("pop_%d.tmp.*", popLevel))
+	tempSkillTestFile, err := os.CreateTemp(b.cfg.CacheDir, fmt.Sprintf("pop_%d.tmp.*", popLevel))
 	if err != nil {
 		return fmt.Errorf("creating temporary leaderboard cache file: %w", err)
 	}
@@ -212,19 +200,19 @@ func saveSkillTestCache(popLevel int, leaderboardText string) error {
 	return nil
 }
 
-func getLocalLeaderboard(popLevel int) (string, bool) {
-	skillTestCacheMu.RLock()
-	defer skillTestCacheMu.RUnlock()
-	leaderboardText, found := skillTestCaches[popLevel]
+func (b *Bot) getLocalLeaderboard(popLevel int) (string, bool) {
+	b.skillTestCacheMu.RLock()
+	defer b.skillTestCacheMu.RUnlock()
+	leaderboardText, found := b.skillTestCaches[popLevel]
 	return leaderboardText, found
 }
 
-func addToSkillTestCache(popLevel int, leaderboardText string) error {
-	skillTestCacheMu.Lock()
-	defer skillTestCacheMu.Unlock()
-	if skillTestCaches == nil {
-		skillTestCaches = make(map[int]string)
+func (b *Bot) addToSkillTestCache(popLevel int, leaderboardText string) error {
+	b.skillTestCacheMu.Lock()
+	defer b.skillTestCacheMu.Unlock()
+	if b.skillTestCaches == nil {
+		b.skillTestCaches = make(map[int]string)
 	}
-	skillTestCaches[popLevel] = leaderboardText
-	return saveSkillTestCache(popLevel, leaderboardText)
+	b.skillTestCaches[popLevel] = leaderboardText
+	return b.saveSkillTestCache(popLevel, leaderboardText)
 }

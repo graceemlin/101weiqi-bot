@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type trackingBody struct {
@@ -39,46 +40,154 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func resetLeaderboardTestState(t *testing.T) {
+func newTestLeaderboardBot(t *testing.T, httpClient *http.Client, leaderboardURL string) *Bot {
 	t.Helper()
-	origClient := client
-	origLeaderboardURL := LeaderboardURL
-	origCacheDir := CacheDir
-	origRetryDelay := leaderboardRetryDelay
-
-	skillTestCacheMu.Lock()
-	origCaches := skillTestCaches
-	skillTestCaches = make(map[int]string)
-	skillTestCacheMu.Unlock()
-
-	t.Cleanup(func() {
-		client = origClient
-		LeaderboardURL = origLeaderboardURL
-		CacheDir = origCacheDir
-		leaderboardRetryDelay = origRetryDelay
-
-		skillTestCacheMu.Lock()
-		skillTestCaches = origCaches
-		skillTestCacheMu.Unlock()
+	b, err := New(Config{
+		CacheDir:       t.TempDir(),
+		LeaderboardURL: leaderboardURL,
+		HTTPClient:     httpClient,
 	})
-
-	CacheDir = t.TempDir()
-	leaderboardRetryDelay = 0
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	b.sleep = func(time.Duration) {}
+	return b
 }
 
-func TestFetchLeaderboard_ClosesRetryResponseBodies(t *testing.T) {
-	t.Run("succeeds after retries and closes all intermediate bodies", func(t *testing.T) {
-		resetLeaderboardTestState(t)
+func TestNew_ConfigValidationAndDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"negative HTTPTimeout", Config{HTTPTimeout: -time.Second}},
+		{"negative RetryBaseDelay", Config{RetryBaseDelay: -time.Millisecond}},
+		{"negative RetryMaxDelay", Config{RetryMaxDelay: -time.Millisecond}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := New(tc.cfg); err == nil {
+				t.Fatalf("New(%+v) expected error, got nil", tc.cfg)
+			}
+		})
+	}
 
+	b, err := New(Config{
+		RetryBaseDelay: 500 * time.Millisecond,
+		RetryMaxDelay:  100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New() unexpected error: %v", err)
+	}
+	if b.cfg.RetryMaxDelay != 500*time.Millisecond {
+		t.Errorf("RetryMaxDelay = %v, want clamped to %v", b.cfg.RetryMaxDelay, 500*time.Millisecond)
+	}
+	if b.cfg.LeaderboardURL != defaultLeaderboardURL {
+		t.Errorf("LeaderboardURL = %q, want %q", b.cfg.LeaderboardURL, defaultLeaderboardURL)
+	}
+	if b.cfg.HTTPTimeout != defaultHTTPTimeout {
+		t.Errorf("HTTPTimeout = %v, want %v", b.cfg.HTTPTimeout, defaultHTTPTimeout)
+	}
+	bSmallMax, err := New(Config{
+		RetryMaxDelay: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("New(small RetryMaxDelay): %v", err)
+	}
+	if bSmallMax.cfg.RetryMaxDelay != 50*time.Millisecond || bSmallMax.cfg.RetryBaseDelay != 50*time.Millisecond {
+		t.Errorf("small RetryMaxDelay: base=%v max=%v, want both 50ms", bSmallMax.cfg.RetryBaseDelay, bSmallMax.cfg.RetryMaxDelay)
+	}
+}
+
+func TestLeaderboardRetryDelay_ExponentialBackoffJitterAndRetryAfter(t *testing.T) {
+	b, err := New(Config{
+		RetryBaseDelay: 100 * time.Millisecond,
+		RetryMaxDelay:  1 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+
+	// Deterministic lower edge of equal jitter (rand=0.0 -> ceiling/2).
+	b.randFloat64 = func() float64 { return 0.0 }
+	wantMin := []time.Duration{
+		50 * time.Millisecond,
+		100 * time.Millisecond,
+		200 * time.Millisecond,
+		400 * time.Millisecond,
+		500 * time.Millisecond, // ceiling capped at 1s -> half is 500ms
+	}
+	for i, want := range wantMin {
+		if got := b.leaderboardRetryDelay(i+1, 0); got != want {
+			t.Errorf("attempt %d (rand=0) = %v, want %v", i+1, got, want)
+		}
+	}
+
+	// Deterministic upper edge of equal jitter (rand=1.0 -> ceiling).
+	b.randFloat64 = func() float64 { return 1.0 }
+	wantMax := []time.Duration{
+		100 * time.Millisecond,
+		200 * time.Millisecond,
+		400 * time.Millisecond,
+		800 * time.Millisecond,
+		1000 * time.Millisecond, // capped at RetryMaxDelay
+		1000 * time.Millisecond, // overflow-safe for large attempt numbers
+	}
+	for i, want := range wantMax {
+		attempt := i + 1
+		if i == len(wantMax)-1 {
+			attempt = 100
+		}
+		if got := b.leaderboardRetryDelay(attempt, 0); got != want {
+			t.Errorf("attempt %d (rand=1) = %v, want %v", attempt, got, want)
+		}
+	}
+
+	// Retry-After overrides smaller jittered delay and is capped at RetryMaxDelay.
+	b.randFloat64 = func() float64 { return 0.0 }
+	if got := b.leaderboardRetryDelay(1, 350*time.Millisecond); got != 350*time.Millisecond {
+		t.Errorf("retryAfter 350ms = %v, want 350ms", got)
+	}
+	if got := b.leaderboardRetryDelay(1, 30*time.Second); got != 1*time.Second {
+		t.Errorf("retryAfter 30s = %v, want capped 1s", got)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	if got := parseRetryAfter("3", now); got != 3*time.Second {
+		t.Errorf("parseRetryAfter(3) = %v, want 3s", got)
+	}
+	futureDate := now.Add(5 * time.Second).Format(http.TimeFormat)
+	if got := parseRetryAfter(futureDate, now); got != 5*time.Second {
+		t.Errorf("parseRetryAfter(HTTP-date) = %v, want 5s", got)
+	}
+	for _, huge := range []string{"999999999999999", "99999999999999999999"} {
+		if got := parseRetryAfter(huge, now); got <= 0 {
+			t.Errorf("parseRetryAfter(%q) = %v, want positive saturated duration", huge, got)
+		}
+	}
+	for _, zeroCase := range []string{"", "0", "-5", "invalid", now.Add(-time.Second).Format(http.TimeFormat)} {
+		if got := parseRetryAfter(zeroCase, now); got != 0 {
+			t.Errorf("parseRetryAfter(%q) = %v, want 0", zeroCase, got)
+		}
+	}
+}
+
+func TestFetchLeaderboard_ClosesRetryResponseBodiesAndBacksOff(t *testing.T) {
+	t.Run("succeeds after retries with exponential backoff and closes all bodies", func(t *testing.T) {
 		var opened, closed atomic.Int32
 		var attempts atomic.Int32
 
-		client = &http.Client{
+		httpClient := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				attempt := attempts.Add(1)
 				opened.Add(1)
 				status := http.StatusTooManyRequests
 				bodyText := "rate limited"
+				header := make(http.Header)
+				if attempt == 2 {
+					header.Set("Retry-After", "1")
+				}
 				if attempt == 4 {
 					status = http.StatusOK
 					bodyText = "leaderboard-level-3-data"
@@ -90,13 +199,26 @@ func TestFetchLeaderboard_ClosesRetryResponseBodies(t *testing.T) {
 						reader: strings.NewReader(bodyText),
 						onDone: func() { closed.Add(1) },
 					},
-					Header: make(http.Header),
+					Header: header,
 				}, nil
 			}),
 		}
-		LeaderboardURL = "http://example.test/guan/pop/"
 
-		got, err := fetchLeaderboard(false, 3)
+		b, err := New(Config{
+			CacheDir:       t.TempDir(),
+			LeaderboardURL: "http://example.test/guan/pop/",
+			HTTPClient:     httpClient,
+			RetryBaseDelay: 100 * time.Millisecond,
+			RetryMaxDelay:  1500 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		var delays []time.Duration
+		b.randFloat64 = func() float64 { return 0.5 }
+		b.sleep = func(d time.Duration) { delays = append(delays, d) }
+
+		got, err := b.fetchLeaderboard(false, 3)
 		if err != nil {
 			t.Fatalf("fetchLeaderboard returned unexpected error: %v", err)
 		}
@@ -109,14 +231,62 @@ func TestFetchLeaderboard_ClosesRetryResponseBodies(t *testing.T) {
 		if closed.Load() != opened.Load() {
 			t.Errorf("leaked response bodies: closed=%d, opened=%d", closed.Load(), opened.Load())
 		}
+		// attempt 1: 75ms (mid of [50ms, 100ms])
+		// attempt 2: Retry-After: 1s (overrides mid of [100ms, 200ms])
+		// attempt 3: 300ms (mid of [200ms, 400ms])
+		wantDelays := []time.Duration{
+			75 * time.Millisecond,
+			1 * time.Second,
+			300 * time.Millisecond,
+		}
+		if len(delays) != len(wantDelays) {
+			t.Fatalf("delays = %v, want %v", delays, wantDelays)
+		}
+		for i, want := range wantDelays {
+			if delays[i] != want {
+				t.Errorf("delay[%d] = %v, want %v", i, delays[i], want)
+			}
+		}
+	})
+
+	t.Run("non-retryable 4xx fails immediately without retrying", func(t *testing.T) {
+		var opened, closed atomic.Int32
+		var sleepCalls int
+
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				opened.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Status:     "404 Not Found",
+					Body: &trackingBody{
+						reader: strings.NewReader("not found"),
+						onDone: func() { closed.Add(1) },
+					},
+					Header: make(http.Header),
+				}, nil
+			}),
+		}
+
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+		b.sleep = func(time.Duration) { sleepCalls++ }
+
+		_, err := b.fetchLeaderboard(false, 4)
+		if err == nil || !strings.Contains(err.Error(), "404") {
+			t.Fatalf("expected 404 error, got %v", err)
+		}
+		if opened.Load() != 1 || closed.Load() != 1 {
+			t.Errorf("opened=%d closed=%d, want 1 and 1", opened.Load(), closed.Load())
+		}
+		if sleepCalls != 0 {
+			t.Errorf("expected 0 retry sleeps for 404, got %d", sleepCalls)
+		}
 	})
 
 	t.Run("exhausted retries closes every response body and returns error", func(t *testing.T) {
-		resetLeaderboardTestState(t)
-
 		var opened, closed atomic.Int32
 
-		client = &http.Client{
+		httpClient := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				opened.Add(1)
 				return &http.Response{
@@ -130,9 +300,10 @@ func TestFetchLeaderboard_ClosesRetryResponseBodies(t *testing.T) {
 				}, nil
 			}),
 		}
-		LeaderboardURL = "http://example.test/guan/pop/"
 
-		_, err := fetchLeaderboard(false, 7)
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+
+		_, err := b.fetchLeaderboard(false, 7)
 		if err == nil {
 			t.Fatalf("expected error after exhausted retries, got nil")
 		}
@@ -149,12 +320,10 @@ func TestFetchLeaderboard_ClosesRetryResponseBodies(t *testing.T) {
 	})
 
 	t.Run("redirect error with non-nil response still closes body", func(t *testing.T) {
-		resetLeaderboardTestState(t)
-
 		var opened, closed atomic.Int32
 		redirectErr := errors.New("simulated redirect policy failure")
 
-		client = &http.Client{
+		httpClient := &http.Client{
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				return redirectErr
 			},
@@ -174,9 +343,10 @@ func TestFetchLeaderboard_ClosesRetryResponseBodies(t *testing.T) {
 				}, nil
 			}),
 		}
-		LeaderboardURL = "http://example.test/guan/pop/"
 
-		_, err := fetchLeaderboard(false, 2)
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+
+		_, err := b.fetchLeaderboard(false, 2)
 		if err == nil {
 			t.Fatalf("expected error from redirect failure, got nil")
 		}
@@ -186,20 +356,20 @@ func TestFetchLeaderboard_ClosesRetryResponseBodies(t *testing.T) {
 	})
 
 	t.Run("returns cached leaderboard without HTTP request", func(t *testing.T) {
-		resetLeaderboardTestState(t)
-
 		called := false
-		client = &http.Client{
+		httpClient := &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				called = true
 				return nil, errors.New("should not be called")
 			}),
 		}
-		skillTestCacheMu.Lock()
-		skillTestCaches[5] = "cached-level-5"
-		skillTestCacheMu.Unlock()
 
-		got, err := fetchLeaderboard(true, 5)
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+		b.skillTestCacheMu.Lock()
+		b.skillTestCaches[5] = "cached-level-5"
+		b.skillTestCacheMu.Unlock()
+
+		got, err := b.fetchLeaderboard(true, 5)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -213,8 +383,6 @@ func TestFetchLeaderboard_ClosesRetryResponseBodies(t *testing.T) {
 }
 
 func TestConcurrentLeaderboardRetrieval_GoroutineErrorDoesNotCrash(t *testing.T) {
-	resetLeaderboardTestState(t)
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/guan/pop/13/" {
 			http.Error(w, "upstream failure", http.StatusInternalServerError)
@@ -224,10 +392,9 @@ func TestConcurrentLeaderboardRetrieval_GoroutineErrorDoesNotCrash(t *testing.T)
 	}))
 	defer srv.Close()
 
-	client = srv.Client()
-	LeaderboardURL = srv.URL + "/guan/pop/"
+	b := newTestLeaderboardBot(t, srv.Client(), srv.URL+"/guan/pop/")
 
-	leaderboards, err := concurrentLeaderboardRetrieval(false)
+	leaderboards, err := b.concurrentLeaderboardRetrieval(false)
 	if err == nil {
 		t.Fatalf("expected error when level 13 fails, got leaderboards=%v", leaderboards)
 	}
@@ -237,8 +404,6 @@ func TestConcurrentLeaderboardRetrieval_GoroutineErrorDoesNotCrash(t *testing.T)
 }
 
 func TestConcurrentLeaderboardRetrieval_SuccessAndRaceSafety(t *testing.T) {
-	resetLeaderboardTestState(t)
-
 	var mu sync.Mutex
 	counts := make(map[string]int)
 
@@ -262,8 +427,7 @@ func TestConcurrentLeaderboardRetrieval_SuccessAndRaceSafety(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client = srv.Client()
-	LeaderboardURL = srv.URL + "/guan/pop/"
+	b := newTestLeaderboardBot(t, srv.Client(), srv.URL+"/guan/pop/")
 
 	// Run two concurrent retrievals to exercise cache/map synchronization under -race.
 	var wg sync.WaitGroup
@@ -273,7 +437,7 @@ func TestConcurrentLeaderboardRetrieval_SuccessAndRaceSafety(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			results[idx], errs[idx] = concurrentLeaderboardRetrieval(false)
+			results[idx], errs[idx] = b.concurrentLeaderboardRetrieval(false)
 		}(i)
 	}
 	wg.Wait()
@@ -295,7 +459,7 @@ func TestConcurrentLeaderboardRetrieval_SuccessAndRaceSafety(t *testing.T) {
 
 	// Verify cached files were written to CacheDir.
 	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
-		path := filepath.Join(CacheDir, fmt.Sprintf("pop_%d.txt", lvl))
+		path := filepath.Join(b.cfg.CacheDir, fmt.Sprintf("pop_%d.txt", lvl))
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Errorf("expected cached file %s: %v", path, err)
@@ -323,24 +487,26 @@ func TestEnsureSession_DeduplicatesConcurrentRelogin(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	origClient, origHome, origLogin, origLoginWQ := client, HomeURL, LoginURL, LoginWQURL
-	t.Cleanup(func() { client, HomeURL, LoginURL, LoginWQURL = origClient, origHome, origLogin, origLoginWQ })
-
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatalf("cookiejar.New: %v", err)
 	}
-	client = &http.Client{Jar: jar}
-	HomeURL = srv.URL + "/home/"
-	LoginURL = srv.URL + "/login/"
-	LoginWQURL = srv.URL + "/wq/login/"
+	b, err := New(Config{
+		HomeURL:    srv.URL + "/home/",
+		LoginURL:   srv.URL + "/login/",
+		LoginWQURL: srv.URL + "/wq/login/",
+		HTTPClient: &http.Client{Jar: jar},
+	})
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
 
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := ensureSession(); err != nil {
+			if err := b.ensureSession(); err != nil {
 				t.Errorf("ensureSession() failed: %v", err)
 			}
 		}()
@@ -349,5 +515,32 @@ func TestEnsureSession_DeduplicatesConcurrentRelogin(t *testing.T) {
 
 	if got := loginCalls.Load(); got != 1 {
 		t.Errorf("login called %d times, want 1", got)
+	}
+}
+
+func TestEnsureSession_NilCookieJarFailsFast(t *testing.T) {
+	var httpCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	b, err := New(Config{
+		HomeURL:    srv.URL + "/home/",
+		LoginURL:   srv.URL + "/login/",
+		LoginWQURL: srv.URL + "/wq/login/",
+		HTTPClient: &http.Client{Jar: nil},
+	})
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+
+	err = b.ensureSession()
+	if err == nil || !strings.Contains(err.Error(), "cookie jar") {
+		t.Fatalf("ensureSession() with nil jar = %v, want cookie jar error", err)
+	}
+	if httpCalls.Load() != 0 {
+		t.Errorf("nil cookie jar made %d HTTP calls, want 0", httpCalls.Load())
 	}
 }

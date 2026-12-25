@@ -14,9 +14,6 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// LeaderboardURL is the 101weiqi skill test leaderboard URL prefix.
-var LeaderboardURL string
-
 // Statistic holds puzzle completion performance for a single level.
 type Statistic struct {
 	Correct     string
@@ -294,7 +291,7 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 	return compareResults.String(), user1Data, user2Data, nil
 }
 
-func getProfileStats(message *discordgo.MessageCreate, session discordSender) {
+func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordSender) {
 	parts := strings.Fields(message.Content)
 	if len(parts) == 0 || parts[0] != "!profile" {
 		return
@@ -319,25 +316,25 @@ func getProfileStats(message *discordgo.MessageCreate, session discordSender) {
 	username := parts[1]
 
 	cached := false
-	_, isCached := getUserIDFromFriendCache(username)
+	_, isCached := b.getUserIDFromFriendCache(username)
 	if isCached {
 		cached = true
 	} else {
 		// check if user profile exists
-		profileValid, resolvedID := validProfile(message, session, username)
+		profileValid, resolvedID := b.validProfile(message, session, username)
 		if !profileValid {
 			return
 		}
 
 		// friend user
-		if err := friend(ActionAddFriend, username, resolvedID); err != nil {
+		if err := b.friend(ActionAddFriend, username, resolvedID); err != nil {
 			log.Printf("Error friending user %s: %v", username, err)
 			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
 			return
 		}
 
 		// add user info to cache
-		if err := addToFriendCache(username, resolvedID); err != nil {
+		if err := b.addToFriendCache(username, resolvedID); err != nil {
 			log.Printf("Warning: failed to save friend cache for %s: %v", username, err)
 		}
 	}
@@ -353,7 +350,7 @@ func getProfileStats(message *discordgo.MessageCreate, session discordSender) {
 	}
 
 	// load leaderboard information
-	popToCachedLeaderboardText, err := concurrentLeaderboardRetrieval(cached)
+	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(cached)
 	if err != nil {
 		log.Printf("Error retrieving leaderboards for %s: %v", username, err)
 		session.ChannelMessageSend(message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
@@ -374,14 +371,14 @@ func getProfileStats(message *discordgo.MessageCreate, session discordSender) {
 	}
 
 	if flags.makeGraph {
-		if err := createAndSendGraph(&userData.userStats, username, FillStandard, message, session); err != nil {
+		if err := b.createAndSendGraph(&userData.userStats, username, FillStandard, message, session); err != nil {
 			log.Printf("Error generating/sending histogram for %s: %v", username, err)
 			session.ChannelMessageSend(message.ChannelID, "Error generating histogram.")
 		}
 	}
 }
 
-func getComparisonStats(message *discordgo.MessageCreate, session discordSender) {
+func (b *Bot) getComparisonStats(message *discordgo.MessageCreate, session discordSender) {
 	parts := strings.Fields(message.Content)
 	if len(parts) == 0 || parts[0] != "!compare" {
 		return
@@ -405,43 +402,43 @@ func getComparisonStats(message *discordgo.MessageCreate, session discordSender)
 	username1 := parts[1]
 	username2 := parts[2]
 
-	_, user1IsCached := getUserIDFromFriendCache(username1)
+	_, user1IsCached := b.getUserIDFromFriendCache(username1)
 	if !user1IsCached {
 		// check if user profile exists
-		user1Valid, resolvedID1 := validProfile(message, session, username1)
+		user1Valid, resolvedID1 := b.validProfile(message, session, username1)
 		if !user1Valid {
 			session.ChannelMessageSend(message.ChannelID, "Please try again with two valid 101weiqi usernames")
 			return
 		}
 
 		// friend user 1
-		if err := friend(ActionAddFriend, username1, resolvedID1); err != nil {
+		if err := b.friend(ActionAddFriend, username1, resolvedID1); err != nil {
 			log.Printf("Error friending user %s: %v", username1, err)
 			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username1))
 			return
 		}
 		// add user 1 info to cache
-		if err := addToFriendCache(username1, resolvedID1); err != nil {
+		if err := b.addToFriendCache(username1, resolvedID1); err != nil {
 			log.Printf("Warning: failed to save friend cache for %s: %v", username1, err)
 		}
 	}
 
-	_, user2IsCached := getUserIDFromFriendCache(username2)
+	_, user2IsCached := b.getUserIDFromFriendCache(username2)
 	if !user2IsCached {
-		user2Valid, resolvedID2 := validProfile(message, session, username2)
+		user2Valid, resolvedID2 := b.validProfile(message, session, username2)
 		if !user2Valid {
 			session.ChannelMessageSend(message.ChannelID, "Please try again with two valid 101weiqi usernames")
 			return
 		}
 
 		// friend user 2
-		if err := friend(ActionAddFriend, username2, resolvedID2); err != nil {
+		if err := b.friend(ActionAddFriend, username2, resolvedID2); err != nil {
 			log.Printf("Error friending user %s: %v", username2, err)
 			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username2))
 			return
 		}
 		// add user 2 info to cache
-		if err := addToFriendCache(username2, resolvedID2); err != nil {
+		if err := b.addToFriendCache(username2, resolvedID2); err != nil {
 			log.Printf("Warning: failed to save friend cache for %s: %v", username2, err)
 		}
 	}
@@ -459,7 +456,7 @@ func getComparisonStats(message *discordgo.MessageCreate, session discordSender)
 		session.ChannelMessageSend(message.ChannelID, loadingMessage)
 	}
 
-	popToCachedLeaderboardText, err := concurrentLeaderboardRetrieval(cached)
+	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(cached)
 	if err != nil {
 		log.Printf("Error retrieving leaderboards for %s vs %s: %v", username1, username2, err)
 		session.ChannelMessageSend(message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
@@ -480,11 +477,11 @@ func getComparisonStats(message *discordgo.MessageCreate, session discordSender)
 	}
 
 	if flags.makeGraph {
-		if err := createAndSendGraph(&user1Data.userStats, username1, FillStandard, message, session); err != nil {
+		if err := b.createAndSendGraph(&user1Data.userStats, username1, FillStandard, message, session); err != nil {
 			log.Printf("Error generating/sending histogram for %s: %v", username1, err)
 			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username1))
 		}
-		if err := createAndSendGraph(&user2Data.userStats, username2, FillStandard, message, session); err != nil {
+		if err := b.createAndSendGraph(&user2Data.userStats, username2, FillStandard, message, session); err != nil {
 			log.Printf("Error generating/sending histogram for %s: %v", username2, err)
 			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username2))
 		}
@@ -537,15 +534,15 @@ func compareStatistics(stat1, stat2 Statistic) (string, error) {
 	return "-  ", nil
 }
 
-func lookupProfileUserID(username string) (string, error) {
-	if client == nil {
+func (b *Bot) lookupProfileUserID(username string) (string, error) {
+	if b.client == nil {
 		return "", errors.New("HTTP client is not initialized")
 	}
 
-	profileURL := profileURLFor(username)
+	profileURL := b.profileURLFor(username)
 
 	// GET profile
-	response, err := client.Get(profileURL)
+	response, err := b.client.Get(profileURL)
 	if err != nil {
 		return "", fmt.Errorf("fetching profile URL %s: %w", profileURL, err)
 	}
@@ -571,14 +568,14 @@ func lookupProfileUserID(username string) (string, error) {
 	return userID, nil
 }
 
-func validProfile(message *discordgo.MessageCreate, session discordSender, username string) (bool, string) {
+func (b *Bot) validProfile(message *discordgo.MessageCreate, session discordSender, username string) (bool, string) {
 	// disallow self-lookup
-	if username == Username {
+	if username == b.cfg.Username {
 		session.ChannelMessageSend(message.ChannelID, "You can see your own stats at https://www.101weiqi.com/guan/")
 		return false, ""
 	}
 
-	userID, err := lookupProfileUserID(username)
+	userID, err := b.lookupProfileUserID(username)
 	if err != nil {
 		log.Printf("Error validating profile for %s: %v", username, err)
 		switch {

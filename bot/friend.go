@@ -12,24 +12,18 @@ import (
 	"github.com/PuerkitoBio/goquery"
 )
 
-const defaultProfileURL = "https://www.101weiqi.com/u/"
-
-// AttentionURL is the 101weiqi friend request endpoint URL.
-var AttentionURL string
-
-// ProfileURL is the 101weiqi user profile URL prefix.
-var ProfileURL = defaultProfileURL
-
 // ActionType defines friend operations on 101weiqi.
 type ActionType int
 
 const (
+	// ActionUnfriend removes a user from the 101weiqi friends list.
 	ActionUnfriend ActionType = iota
+	// ActionAddFriend adds a user to the 101weiqi friends list.
 	ActionAddFriend
 )
 
-func profileURLFor(username string) string {
-	base := ProfileURL
+func (b *Bot) profileURLFor(username string) string {
+	base := b.cfg.ProfileURL
 	if base == "" {
 		base = defaultProfileURL
 	}
@@ -39,14 +33,14 @@ func profileURLFor(username string) string {
 	return base + url.PathEscape(username) + "/"
 }
 
-func findCookieValue(resp *http.Response, name string) string {
+func (b *Bot) findCookieValue(resp *http.Response, name string) string {
 	for _, cookie := range resp.Cookies() {
 		if cookie.Name == name {
 			return cookie.Value
 		}
 	}
-	if client != nil && client.Jar != nil && resp.Request != nil && resp.Request.URL != nil {
-		for _, cookie := range client.Jar.Cookies(resp.Request.URL) {
+	if b.client != nil && b.client.Jar != nil && resp.Request != nil && resp.Request.URL != nil {
+		for _, cookie := range b.client.Jar.Cookies(resp.Request.URL) {
 			if cookie.Name == name {
 				return cookie.Value
 			}
@@ -55,16 +49,16 @@ func findCookieValue(resp *http.Response, name string) string {
 	return ""
 }
 
-func friend(action ActionType, username, targetUserID string) error {
-	if client == nil {
+func (b *Bot) friend(action ActionType, username, targetUserID string) error {
+	if b.client == nil {
 		return errors.New("HTTP client is not initialized")
 	}
 
 	// construct friend URL
-	friendURL := profileURLFor(username)
+	friendURL := b.profileURLFor(username)
 
 	// GET friend profile
-	response, err := client.Get(friendURL)
+	response, err := b.client.Get(friendURL)
 	if err != nil {
 		return fmt.Errorf("fetching profile page for %s: %w", username, err)
 	}
@@ -76,7 +70,7 @@ func friend(action ActionType, username, targetUserID string) error {
 	}
 
 	// find csrftoken
-	csrfToken := findCookieValue(response, "csrftoken")
+	csrfToken := b.findCookieValue(response, "csrftoken")
 	if csrfToken == "" {
 		return fmt.Errorf("csrftoken not found on %s's profile page", username)
 	}
@@ -101,7 +95,7 @@ func friend(action ActionType, username, targetUserID string) error {
 	}
 
 	// construct friend POST request
-	friendRequest, err := http.NewRequest(http.MethodPost, AttentionURL, strings.NewReader(formData.Encode()))
+	friendRequest, err := http.NewRequest(http.MethodPost, b.cfg.AttentionURL, strings.NewReader(formData.Encode()))
 	if err != nil {
 		return fmt.Errorf("creating friend POST request: %w", err)
 	}
@@ -119,7 +113,7 @@ func friend(action ActionType, username, targetUserID string) error {
 	friendRequest.Header.Set("X-Requested-With", "XMLHttpRequest")
 
 	// send friend POST request
-	postResponse, err := client.Do(friendRequest)
+	postResponse, err := b.client.Do(friendRequest)
 	if err != nil {
 		return fmt.Errorf("friend POST request failed: %w", err)
 	}

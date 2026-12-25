@@ -11,19 +11,13 @@ import (
 	"github.com/PuerkitoBio/goquery"
 )
 
-// Username is the 101weiqi account username.
-var Username string
-
-// Password is the 101weiqi account password.
-var Password string
-
-func login() error {
-	if client == nil {
+func (b *Bot) login() error {
+	if b.client == nil {
 		return errors.New("HTTP client is not initialized")
 	}
 
 	// GET login page
-	response, err := client.Get(LoginURL)
+	response, err := b.client.Get(b.cfg.LoginURL)
 	if err != nil {
 		return fmt.Errorf("fetching login page: %w", err)
 	}
@@ -35,7 +29,7 @@ func login() error {
 	}
 
 	// find csrftoken
-	csrfToken := findCookieValue(response, "csrftoken")
+	csrfToken := b.findCookieValue(response, "csrftoken")
 	if csrfToken == "" {
 		return errors.New("csrftoken not found on the login page")
 	}
@@ -55,12 +49,12 @@ func login() error {
 	// create form data for login POST
 	formData := url.Values{
 		"csrfmiddlewaretoken": {csrfMiddlewareToken},
-		"username":            {Username},
-		"password":            {Password},
+		"username":            {b.cfg.Username},
+		"password":            {b.cfg.Password},
 	}
 
 	// construct login POST request
-	loginRequest, err := http.NewRequest(http.MethodPost, LoginWQURL, strings.NewReader(formData.Encode()))
+	loginRequest, err := http.NewRequest(http.MethodPost, b.cfg.LoginWQURL, strings.NewReader(formData.Encode()))
 	if err != nil {
 		return fmt.Errorf("creating login POST request: %w", err)
 	}
@@ -72,14 +66,14 @@ func login() error {
 	loginRequest.Header.Set("X-Requested-With", "XMLHttpRequest")
 
 	// send login POST request
-	loginResponse, err := client.Do(loginRequest)
+	loginResponse, err := b.client.Do(loginRequest)
 	if err != nil {
 		return fmt.Errorf("login POST request failed: %w", err)
 	}
 	defer loginResponse.Body.Close()
 	_, _ = io.Copy(io.Discard, loginResponse.Body)
 
-	if findCookieValue(loginResponse, "sessionid") == "" {
+	if b.findCookieValue(loginResponse, "sessionid") == "" {
 		return errors.New("failed to login: sessionid cookie not received (possible throttle on POSTs from this account)")
 	}
 
