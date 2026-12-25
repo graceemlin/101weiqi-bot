@@ -2,18 +2,18 @@ package bot
 
 import (
 	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func TestPopulateStatistic(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
-		re, err := buildUserRegex("missing")
-		if err != nil {
-			t.Fatalf("buildUserRegex: %v", err)
-		}
-		var stat Statistic
-		if populateStatistic(&stat, re, `"other", 1 2 3 4 5 8, 7 30,`) {
+		needle := userStatNeedle("missing")
+		stat := Statistic{Leaderboard: true}
+		if populateStatistic(&stat, needle, `"other", 1 2 3 4 5 8, 7 30,`) {
 			t.Fatalf("expected false for missing user")
 		}
 		if stat.Correct != "N/A" || stat.Time != "N/A" || stat.Leaderboard {
@@ -22,12 +22,9 @@ func TestPopulateStatistic(t *testing.T) {
 	})
 
 	t.Run("friends tab only", func(t *testing.T) {
-		re, err := buildUserRegex("alice")
-		if err != nil {
-			t.Fatalf("buildUserRegex: %v", err)
-		}
-		var stat Statistic
-		if !populateStatistic(&stat, re, `"alice", a b c d e 8, g 55,`) {
+		needle := userStatNeedle("alice")
+		stat := Statistic{Leaderboard: true}
+		if !populateStatistic(&stat, needle, `"alice", a b c d e 8, g 55,`) {
 			t.Fatalf("expected true for matching user")
 		}
 		if stat.Correct != "8" || stat.Time != "55" || stat.Leaderboard {
@@ -36,13 +33,10 @@ func TestPopulateStatistic(t *testing.T) {
 	})
 
 	t.Run("global top 100 and friends tab", func(t *testing.T) {
-		re, err := buildUserRegex("bob")
-		if err != nil {
-			t.Fatalf("buildUserRegex: %v", err)
-		}
+		needle := userStatNeedle("bob")
 		var stat Statistic
 		text := `"bob", a b c d e 10, g 23, ... "bob", a b c d e 10, g 23,`
-		if !populateStatistic(&stat, re, text) {
+		if !populateStatistic(&stat, needle, text) {
 			t.Fatalf("expected true for matching user")
 		}
 		if stat.Correct != "10" || stat.Time != "23" || !stat.Leaderboard {
@@ -51,12 +45,9 @@ func TestPopulateStatistic(t *testing.T) {
 	})
 
 	t.Run("unicode username", func(t *testing.T) {
-		re, err := buildUserRegex("围棋")
-		if err != nil {
-			t.Fatalf("buildUserRegex: %v", err)
-		}
+		needle := userStatNeedle("围棋")
 		var stat Statistic
-		if !populateStatistic(&stat, re, `"\u56f4\u68cb", a b c d e 9, g 31,`) {
+		if !populateStatistic(&stat, needle, `"\u56f4\u68cb", a b c d e 9, g 31,`) {
 			t.Fatalf("expected true for unicode username")
 		}
 		if stat.Correct != "9" || stat.Time != "31" {
@@ -65,13 +56,10 @@ func TestPopulateStatistic(t *testing.T) {
 	})
 
 	t.Run("regex metacharacters matched literally", func(t *testing.T) {
-		re, err := buildUserRegex("a.b[1]")
-		if err != nil {
-			t.Fatalf("buildUserRegex failed: %v", err)
-		}
+		needle := userStatNeedle("a.b[1]")
 
 		var stat Statistic
-		if !populateStatistic(&stat, re, `"a.b[1]", 1 2 3 4 5 9, 7 42,`) {
+		if !populateStatistic(&stat, needle, `"a.b[1]", 1 2 3 4 5 9, 7 42,`) {
 			t.Fatalf("expected literal username to match")
 		}
 		if stat.Correct != "9" || stat.Time != "42" {
@@ -79,7 +67,7 @@ func TestPopulateStatistic(t *testing.T) {
 		}
 
 		var nonMatch Statistic
-		if populateStatistic(&nonMatch, re, `"aXb1", 1 2 3 4 5 9, 7 42,`) {
+		if populateStatistic(&nonMatch, needle, `"aXb1", 1 2 3 4 5 9, 7 42,`) {
 			t.Errorf("regex metacharacters should not match %q", "aXb1")
 		}
 	})
@@ -273,5 +261,435 @@ func TestFormatComparisonStats_InvalidNumericReturnsError(t *testing.T) {
 	}
 	if _, _, _, err := formatComparisonStats("alice", "bob", leaderboards, false); err == nil {
 		t.Fatalf("expected error for non-numeric stat, got nil")
+	}
+}
+
+func referenceEncodedUser(username string) string {
+	var encoded strings.Builder
+	for _, character := range username {
+		if character > 127 {
+			fmt.Fprintf(&encoded, "\\\\u%04x", character)
+		} else {
+			encoded.WriteString(regexp.QuoteMeta(string(character)))
+		}
+	}
+	return encoded.String()
+}
+
+func referencePopulateStatistic(username, text string) (Statistic, bool) {
+	pattern := fmt.Sprintf(`"%s",\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)`, referenceEncodedUser(username))
+	re := regexp.MustCompile(pattern)
+
+	var stat Statistic
+	match := re.FindStringSubmatch(text)
+	matches := re.FindAllString(text, -1)
+	if len(matches) > 1 {
+		stat.Leaderboard = true
+	}
+	if match != nil {
+		stat.Correct = strings.Trim(match[6], ",")
+		stat.Time = strings.Trim(match[8], ",")
+		return stat, true
+	}
+	stat.Correct = "N/A"
+	stat.Time = "N/A"
+	return stat, false
+}
+
+func TestPopulateStatisticDifferentialAgainstRE2(t *testing.T) {
+	cases := []struct {
+		name     string
+		username string
+		text     string
+	}{
+		// ASCII and whitespace coverage
+		{
+			name:     "ascii simple match",
+			username: "alice",
+			text:     `prefix "alice", t1 t2 t3 t4 t5 10, t7 45, suffix`,
+		},
+		{
+			name:     "ascii zero space after needle",
+			username: "alice",
+			text:     `"alice",1 2 3 4 5 9, 7 33,`,
+		},
+		{
+			name:     "all five RE2 ASCII whitespace bytes",
+			username: "alice",
+			text:     "\"alice\",\t\n\f\r 1\t2\n3\f4\r5 8,\r\n7\t\f29,",
+		},
+		{
+			name:     "empty username",
+			username: "",
+			text:     `"", 1 2 3 4 5 7, 7 20, "", 1 2 3 4 5 6, 7 25,`,
+		},
+		{
+			name:     "ascii boundary bytes NUL and DEL",
+			username: "\x00a\x7f",
+			text:     "\"\x00a\x7f\", 1 2 3 4 5 9, 7 18,",
+		},
+		{
+			name:     "username with space quote comma backslash",
+			username: "a b\"c,d\\e",
+			text:     "\"a b\"c,d\\e\", 1 2 3 4 5 10, 7 12,",
+		},
+
+		// Unicode BMP, >0xFFFF runes, and invalid UTF-8
+		{
+			name:     "unicode BMP escaped",
+			username: "围棋",
+			text:     `"\u56f4\u68cb", 1 2 3 4 5 9, 7 31,`,
+		},
+		{
+			name:     "unicode BMP raw does not match",
+			username: "围棋",
+			text:     `"围棋", 1 2 3 4 5 9, 7 31,`,
+		},
+		{
+			name:     "unicode 0x0080 boundary",
+			username: "\u0080",
+			text:     `"\u0080", 1 2 3 4 5 8, 7 40,`,
+		},
+		{
+			name:     "supplementary plane emoji >0xFFFF",
+			username: "go😀1",
+			text:     `"go\u1f6001", 1 2 3 4 5 10, 7 19,`,
+		},
+		{
+			name:     "supplementary plane CJK >0xFFFF",
+			username: "𠀀",
+			text:     `"\u20000", 1 2 3 4 5 7, 7 50, "\u20000", 1 2 3 4 5 6, 7 60,`,
+		},
+		{
+			name:     "invalid UTF-8 bytes in username decode to RuneError",
+			username: "bad\xff\xfeuser",
+			text:     `"bad\ufffd\ufffduser", 1 2 3 4 5 9, 7 27,`,
+		},
+		{
+			name:     "invalid UTF-8 bytes inside text tokens",
+			username: "alice",
+			text:     "\"alice\", \xff 2 3 4 5 ,9\xfe, 7 ,42\x80,",
+		},
+		{
+			name:     "invalid UTF-8 lead byte before ASCII space",
+			username: "alice",
+			text:     "\"alice\", \xc2 2 3 4 5 8, 7 30,",
+		},
+
+		// Regex metacharacters
+		{
+			name:     "metacharacters a.b[1] literal match",
+			username: "a.b[1]",
+			text:     `"a.b[1]", 1 2 3 4 5 9, 7 42,`,
+		},
+		{
+			name:     "metacharacters a.b[1] does not match wildcard",
+			username: "a.b[1]",
+			text:     `"aXb1", 1 2 3 4 5 9, 7 42,`,
+		},
+		{
+			name:     "all regex metacharacters",
+			username: `a.b+c*d?e(f)g[h]i{j}k^l$m|n\o`,
+			text:     `"a.b+c*d?e(f)g[h]i{j}k^l$m|n\o", 1 2 3 4 5 10, 7 11,`,
+		},
+
+		// Vertical tab (\v) and non-ASCII spaces (\u00a0, \u3000) are NOT RE2 \s
+		{
+			name:     "vertical tab is non-space in RE2",
+			username: "alice",
+			text:     "\"alice\", 1\v2 3 4 5 6 7 8 9",
+		},
+		{
+			name:     "vertical tab inside tokens 6 and 8",
+			username: "alice",
+			text:     "\"alice\", 1 2 3 4 5 6\v6 7 8\v8",
+		},
+		{
+			name:     "vertical tab glues token 8 to second needle",
+			username: "alice",
+			text:     "\"alice\", 1 2 3 4 5 6 7 8\v\"alice\", 1 2 3 4 5 6 7 8",
+		},
+		{
+			name:     "NBSP u00a0 is non-space in RE2",
+			username: "alice",
+			text:     "\"alice\", 1\u00a02 3 4 5 6 7 8 9",
+		},
+		{
+			name:     "ideographic space u3000 is non-space in RE2",
+			username: "alice",
+			text:     "\"alice\", 1 2 3 4 5 6\u3000a 7 8\u3000b",
+		},
+		{
+			name:     "only non-ASCII spaces yields partial match",
+			username: "alice",
+			text:     "\"alice\", 1\u00a02\u30003\v4\u00a05\u30006\v7\u00a08",
+		},
+
+		// Overlapping needles
+		{
+			name:     "overlapping needle matches leftmost with token 1 from overlap",
+			username: `x","x`,
+			text:     `"x","x","x", 1 2 3 4 5 6 7 8`,
+		},
+		{
+			name:     "overlapping needle partial match does not retry",
+			username: `x","x`,
+			text:     `"x","x","x", 1 2 3 4 5 6`,
+		},
+		{
+			name:     "second needle consumed inside token 1 is not duplicate",
+			username: "alice",
+			text:     `"alice", "alice", 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16`,
+		},
+
+		// Greedy 8th token boundaries
+		{
+			name:     "second needle glued to greedy token 8 is not duplicate",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 6 7 8"alice", 1 2 3 4 5 6 7 8`,
+		},
+		{
+			name:     "second needle separated by space after token 8 is duplicate",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 6 7 8 "alice", 1 2 3 4 5 6 7 8`,
+		},
+		{
+			name:     "needle with space glued to greedy token 8 splits at space",
+			username: "a b",
+			text:     `"a b", 1 2 3 4 5 6 7 8"a b", 1 2 3 4 5 6 7 8`,
+		},
+		{
+			name:     "EOF immediately after token 8",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 6 7 8`,
+		},
+		{
+			name:     "trailing spaces after token 8",
+			username: "alice",
+			text:     "\"alice\", 1 2 3 4 5 6 7 8   \t\n",
+		},
+
+		// Leading and trailing commas
+		{
+			name:     "leading and trailing commas stripped from tok6 and tok8",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 ,,,9,,, 7 ,,42,,`,
+		},
+		{
+			name:     "all commas trimmed to empty string",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 ,,, 7 ,,,,`,
+		},
+		{
+			name:     "internal commas preserved",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 ,1,0, 7 ,4,2,`,
+		},
+
+		// Partial matches
+		{
+			name:     "zero tokens after needle",
+			username: "alice",
+			text:     `"alice",`,
+		},
+		{
+			name:     "only spaces after needle",
+			username: "alice",
+			text:     `"alice",    `,
+		},
+		{
+			name:     "seven tokens after needle is partial miss",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 6 7`,
+		},
+		{
+			name:     "multiple partial needles near end",
+			username: "alice",
+			text:     `"alice", 1 2 "alice", 3 4`,
+		},
+		{
+			name:     "valid first match then partial second occurrence",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 6 7 8 "alice", 1 2 3 4 5 6 7`,
+		},
+
+		// Duplicate matches
+		{
+			name:     "two full matches use first match values and set Leaderboard",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 10, 7 20, noise "alice", 1 2 3 4 5 8, 7 50,`,
+		},
+		{
+			name:     "three full matches set Leaderboard and use first match",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 9, 7 30, "alice", 1 2 3 4 5 8, 7 40, "alice", 1 2 3 4 5 7, 7 50,`,
+		},
+		{
+			name:     "duplicate short-circuits before trailing text",
+			username: "alice",
+			text:     `"alice", 1 2 3 4 5 10, 7 15, "alice", 1 2 3 4 5 10, 7 15, ` + strings.Repeat("junk ", 200),
+		},
+		{
+			name:     "needle with space repeated inside tokens splits across tokens",
+			username: "a b",
+			text:     `"a b", "a b", 2 3 4 5 6 7 8`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantStat, wantFound := referencePopulateStatistic(tc.username, tc.text)
+			var gotStat Statistic
+			gotFound := populateStatistic(&gotStat, userStatNeedle(tc.username), tc.text)
+			if gotFound != wantFound || gotStat != wantStat {
+				t.Fatalf("mismatch for username=%q text=%q:\ngot:  found=%v stat=%+v\nwant: found=%v stat=%+v",
+					tc.username, tc.text, gotFound, gotStat, wantFound, wantStat)
+			}
+		})
+	}
+
+	t.Run("all 128 ASCII single-byte usernames", func(t *testing.T) {
+		for b := range 128 {
+			username := string([]byte{byte(b)})
+			text := `"` + username + `", 1 2 3 4 5 9, 7 25,`
+			wantStat, wantFound := referencePopulateStatistic(username, text)
+			var gotStat Statistic
+			gotFound := populateStatistic(&gotStat, userStatNeedle(username), text)
+			if gotFound != wantFound || gotStat != wantStat {
+				t.Fatalf("mismatch for ASCII byte 0x%02x:\ngot:  found=%v stat=%+v\nwant: found=%v stat=%+v",
+					b, gotFound, gotStat, wantFound, wantStat)
+			}
+		}
+	})
+
+	t.Run("all 256 separator byte values match RE2 whitespace", func(t *testing.T) {
+		needle := userStatNeedle("alice")
+		for b := range 256 {
+			text := `"alice", 1` + string([]byte{byte(b)}) + `2 3 4 5 6 7 8 9`
+			wantStat, wantFound := referencePopulateStatistic("alice", text)
+			var gotStat Statistic
+			gotFound := populateStatistic(&gotStat, needle, text)
+			if gotFound != wantFound || gotStat != wantStat {
+				t.Fatalf("mismatch for separator byte 0x%02x:\ngot:  found=%v stat=%+v\nwant: found=%v stat=%+v",
+					b, gotFound, gotStat, wantFound, wantStat)
+			}
+		}
+	})
+}
+
+func TestPopToLevel(t *testing.T) {
+	formula := func(popLevel int) string {
+		if popLevel <= 15 {
+			return strconv.Itoa(16-popLevel) + "K"
+		}
+		return strconv.Itoa(popLevel-15) + "D"
+	}
+
+	for _, popLevel := range []int{-10, -1, 0, 1, 2, 14, 15, 16, 17, 21, 22, 23, 30, 100} {
+		got := popToLevel(popLevel)
+		want := formula(popLevel)
+		if got != want {
+			t.Errorf("popToLevel(%d) = %q, want %q", popLevel, got, want)
+		}
+	}
+	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
+		got := popToLevel(popLevel)
+		want := formula(popLevel)
+		if got != want {
+			t.Errorf("popToLevel(%d) = %q, want %q", popLevel, got, want)
+		}
+	}
+}
+
+func TestFormatStatsExactOutput(t *testing.T) {
+	leaderboards := map[int]string{
+		1:  `"alice", a b c d e 10, g 20, "alice", a b c d e 10, g 20, "bob", a b c d e 9, g 15,`,
+		16: `"alice", a b c d e 8, g 75,`,
+	}
+
+	gotProfile, _, err := formatProfileStats("alice", leaderboards, true)
+	if err != nil {
+		t.Fatalf("formatProfileStats: %v", err)
+	}
+	wantProfile := "```diff\n" +
+		"====================================================\n" +
+		"Skill Test Results: alice\n" +
+		"====================================================\n" +
+		"Highest Level Passed: 1D\n" +
+		"Perfect Scores: 1\n" +
+		"Leaderboard Placements: 1\n" +
+		"====================================================\n" +
+		"```"
+	if gotProfile != wantProfile {
+		t.Errorf("formatProfileStats truncated mismatch:\ngot:\n%s\nwant:\n%s", gotProfile, wantProfile)
+	}
+
+	fullProfile, _, err := formatProfileStats("alice", leaderboards, false)
+	if err != nil {
+		t.Fatalf("formatProfileStats full: %v", err)
+	}
+	if !strings.Contains(fullProfile, "15K: \t10/10  \t20 seconds \t (Global Top 100)\n") {
+		t.Errorf("formatProfileStats full row format mismatch:\n%s", fullProfile)
+	}
+
+	gotCompare, _, _, err := formatComparisonStats("alice", "bob", leaderboards, true)
+	if err != nil {
+		t.Fatalf("formatComparisonStats: %v", err)
+	}
+	wantCompare := "```diff\n" +
+		"=========================================================\n" +
+		"Skill Test Comparison: alice vs bob\n" +
+		"=========================================================\n" +
+		"Highest Level Passed: 1D       | Highest Level Passed: 15K\n" +
+		"Perfect Scores: 1              | Perfect Scores: 0\n" +
+		"Global Leaderboards: 1         | Global Leaderboards: 0\n" +
+		"=========================================================\n" +
+		"+ Wins: 2\n" +
+		"- Losses: 0\n" +
+		"! Ties: 0\n" +
+		"*** No Contest: 20\n" +
+		"```"
+	if gotCompare != wantCompare {
+		t.Errorf("formatComparisonStats truncated mismatch:\ngot:\n%s\nwant:\n%s", gotCompare, wantCompare)
+	}
+
+	fullCompare, _, _, err := formatComparisonStats("alice", "bob", leaderboards, false)
+	if err != nil {
+		t.Fatalf("formatComparisonStats full: %v", err)
+	}
+	if !strings.Contains(fullCompare, "+   15K: 10/10  20s  (Top 100) | 9/10   15s              \n") {
+		t.Errorf("formatComparisonStats full row format mismatch:\n%s", fullCompare)
+	}
+}
+
+var benchmarkFoundSink bool
+
+func BenchmarkPopulateStatistic(b *testing.B) {
+	filler := strings.Repeat(`"player_other", 101 202 303 404 505 9, 707 45, `, 1200)
+	friendsOnlyText := filler + `"alice", 1 2 3 4 5 10, 7 23, `
+	leaderboardText := `"alice", 1 2 3 4 5 10, 7 23, ` + filler + `"alice", 1 2 3 4 5 10, 7 23, ` + filler
+	unicodeText := filler + `"\u56f4\u68cb", 1 2 3 4 5 9, 7 31, `
+
+	cases := []struct {
+		name     string
+		username string
+		text     string
+	}{
+		{"miss", "missing", filler},
+		{"friends_only", "alice", friendsOnlyText},
+		{"leaderboard_duplicate", "alice", leaderboardText},
+		{"unicode_user", "围棋", unicodeText},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			needle := userStatNeedle(tc.username)
+			var stat Statistic
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				benchmarkFoundSink = populateStatistic(&stat, needle, tc.text)
+			}
+		})
 	}
 }
