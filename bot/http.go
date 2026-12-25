@@ -2,12 +2,19 @@ package bot
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 )
+
+var errSessionExpired = errors.New("101weiqi session expired")
+
+func isSessionExpiredStatus(statusCode int) bool {
+	return statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden
+}
 
 // responseChainCookie reads a non-empty cookie from HTTP responses in this
 // request chain and never falls back to the client cookie jar.

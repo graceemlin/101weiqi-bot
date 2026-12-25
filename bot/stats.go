@@ -282,19 +282,50 @@ func (b *Bot) ensureUserFriended(message *discordgo.MessageCreate, session disco
 	if _, isCached := b.getUserIDFromFriendCache(username); isCached {
 		return true, nil
 	}
-	page, err := b.validProfile(message, session, username)
-	if err != nil {
-		return false, err
+	// disallow self-lookup
+	if username == b.cfg.Username {
+		session.ChannelMessageSend(message.ChannelID, "You can see your own stats at https://www.101weiqi.com/guan/")
+		return false, errInvalidProfile
 	}
-	if err := b.friendWithCSRF(ActionAddFriend, username, page.userID, page); err != nil {
-		log.Printf("Error friending user %s: %v", username, err)
-		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
-		return false, err
+
+	for attempt := range 2 {
+		epoch := b.sessionEpoch.Load()
+		b.sessionRWMu.RLock()
+		page, profileErr := b.fetchProfilePage(username)
+		var friendErr error
+		if profileErr == nil && page.userID != "" {
+			friendErr = b.friendWithCSRF(ActionAddFriend, username, page.userID, page)
+		}
+		b.sessionRWMu.RUnlock()
+
+		if attempt == 0 && b.client != nil && b.client.Jar != nil &&
+			(errors.Is(profileErr, errSessionExpired) || errors.Is(friendErr, errSessionExpired)) {
+			if refreshErr := b.refreshSession(epoch); refreshErr != nil {
+				log.Printf("Error refreshing 101weiqi session while adding %s: %v", username, refreshErr)
+				session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
+				return false, refreshErr
+			}
+			continue
+		}
+
+		if profileErr == nil && page.userID == "" {
+			profileErr = errProfileIDAbsent
+		}
+		if profileErr != nil {
+			b.reportProfileError(message, session, username, profileErr)
+			return false, fmt.Errorf("%w: %w", errInvalidProfile, profileErr)
+		}
+		if friendErr != nil {
+			log.Printf("Error friending user %s: %v", username, friendErr)
+			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
+			return false, friendErr
+		}
+		if err := b.addToFriendCache(username, page.userID); err != nil {
+			log.Printf("Warning: failed to save friend cache for %s: %v", username, err)
+		}
+		return false, nil
 	}
-	if err := b.addToFriendCache(username, page.userID); err != nil {
-		log.Printf("Warning: failed to save friend cache for %s: %v", username, err)
-	}
-	return false, nil
+	return false, errSessionExpired
 }
 
 func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordSender) {
@@ -514,9 +545,17 @@ func (b *Bot) fetchProfilePage(username string) (profilePage, error) {
 	}
 	defer response.Body.Close()
 
+	if isSessionExpiredStatus(response.StatusCode) {
+		drainBody(response.Body)
+		return profilePage{}, fmt.Errorf("%w: profile returned status %d %s", errSessionExpired, response.StatusCode, response.Status)
+	}
 	if response.StatusCode != http.StatusOK {
 		drainBody(response.Body)
 		return profilePage{}, fmt.Errorf("%w: %d %s", errProfileNotFound, response.StatusCode, response.Status)
+	}
+	if b.isLoginRedirect(response) {
+		drainBody(response.Body)
+		return profilePage{}, fmt.Errorf("%w: profile redirected to login page %s", errSessionExpired, response.Request.URL.Path)
 	}
 
 	body, err := readBodyLimited(response.Body, maxProfileBodyBytes)
@@ -536,31 +575,16 @@ func (b *Bot) fetchProfilePage(username string) (profilePage, error) {
 	return page, nil
 }
 
-func (b *Bot) validProfile(message *discordgo.MessageCreate, session discordSender, username string) (profilePage, error) {
-	// disallow self-lookup
-	if username == b.cfg.Username {
-		session.ChannelMessageSend(message.ChannelID, "You can see your own stats at https://www.101weiqi.com/guan/")
-		return profilePage{}, errInvalidProfile
+func (b *Bot) reportProfileError(message *discordgo.MessageCreate, session discordSender, username string, err error) {
+	log.Printf("Error validating profile for %s: %v", username, err)
+	switch {
+	case errors.Is(err, errProfileNotFound):
+		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("101weiqi profile for the user \"%s\" not found. Please check spelling/capitalization.", username))
+	case errors.Is(err, errProfileIDAbsent):
+		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Could not read profile ID for \"%s\".", username))
+	default:
+		session.ChannelMessageSend(message.ChannelID, "Error fetching profile.")
 	}
-
-	page, err := b.fetchProfilePage(username)
-	if err == nil && page.userID == "" {
-		err = errProfileIDAbsent
-	}
-	if err != nil {
-		log.Printf("Error validating profile for %s: %v", username, err)
-		switch {
-		case errors.Is(err, errProfileNotFound):
-			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("101weiqi profile for the user \"%s\" not found. Please check spelling/capitalization.", username))
-		case errors.Is(err, errProfileIDAbsent):
-			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Could not read profile ID for \"%s\".", username))
-		default:
-			session.ChannelMessageSend(message.ChannelID, "Error fetching profile.")
-		}
-		return profilePage{}, fmt.Errorf("%w: %w", errInvalidProfile, err)
-	}
-
-	return page, nil
 }
 
 var popLevelLabels = [numSkillTestLevels]string{"15K", "14K", "13K", "12K", "11K", "10K", "9K", "8K", "7K", "6K", "5K", "4K", "3K", "2K", "1K", "1D", "2D", "3D", "4D", "5D", "6D", "7D"}

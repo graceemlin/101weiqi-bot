@@ -19,6 +19,7 @@ func (b *Bot) login() error {
 }
 
 // loginLocked authenticates while holding loginMu.
+// Callers must not hold sessionRWMu.
 func (b *Bot) loginLocked() error {
 	now := b.currentTime()
 	if !b.loginBlockedUntil.IsZero() && now.Before(b.loginBlockedUntil) {
@@ -29,7 +30,8 @@ func (b *Bot) loginLocked() error {
 		return fmt.Errorf("101weiqi login cooling down for %v after previous failure", remaining)
 	}
 
-	if _, err := b.executeLogin(); err != nil {
+	sessionCookie, err := b.executeLogin()
+	if err != nil {
 		b.loginFailures++
 		if cooldown := b.loginFailureCooldown(b.loginFailures); cooldown > 0 {
 			b.loginBlockedUntil = b.currentTime().Add(cooldown)
@@ -39,6 +41,9 @@ func (b *Bot) loginLocked() error {
 
 	b.loginFailures = 0
 	b.loginBlockedUntil = time.Time{}
+	b.sessionCookieDomain = sessionCookie.Domain
+	b.sessionCookiePath = sessionCookie.Path
+	b.sessionEpoch.Add(1)
 
 	fmt.Println("Successfully logged in!")
 	return nil
@@ -48,6 +53,9 @@ func (b *Bot) executeLogin() (*http.Cookie, error) {
 	if b.client == nil {
 		return nil, errors.New("HTTP client is not initialized")
 	}
+
+	b.sessionRWMu.Lock()
+	defer b.sessionRWMu.Unlock()
 
 	// GET login page
 	response, err := b.client.Get(b.cfg.LoginURL)

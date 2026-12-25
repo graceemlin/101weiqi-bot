@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -192,9 +194,14 @@ type Bot struct {
 	cfg    Config
 	client *http.Client
 
-	loginMu           sync.Mutex
-	loginFailures     int
-	loginBlockedUntil time.Time
+	// Acquire loginMu before sessionRWMu. Never acquire loginMu while holding sessionRWMu.
+	loginMu             sync.Mutex
+	sessionRWMu         sync.RWMutex
+	sessionEpoch        atomic.Uint64
+	loginFailures       int
+	loginBlockedUntil   time.Time
+	sessionCookieDomain string
+	sessionCookiePath   string
 
 	// Acquire friendWriteMu before friendCacheMu.
 	friendWriteMu sync.Mutex
@@ -345,6 +352,47 @@ func (b *Bot) hasSessionCookie(homeURL *url.URL) bool {
 	return false
 }
 
+func (b *Bot) clearSessionCookieLocked(targetURL *url.URL) {
+	if b.client == nil || b.client.Jar == nil || targetURL == nil {
+		return
+	}
+	path := b.sessionCookiePath
+	if path == "" {
+		path = "/"
+	}
+	cookies := []*http.Cookie{
+		{Name: "sessionid", Value: "", Path: path, MaxAge: -1},
+	}
+	if path != "/" {
+		cookies = append(cookies, &http.Cookie{Name: "sessionid", Value: "", Path: "/", MaxAge: -1})
+	}
+	if b.sessionCookieDomain != "" {
+		cookies = append(cookies, &http.Cookie{
+			Name:   "sessionid",
+			Value:  "",
+			Domain: b.sessionCookieDomain,
+			Path:   path,
+			MaxAge: -1,
+		})
+	}
+	host := targetURL.Hostname()
+	if net.ParseIP(host) == nil && strings.Count(host, ".") >= 2 {
+		if idx := strings.IndexByte(host, '.'); idx >= 0 {
+			parent := host[idx:]
+			if parent != b.sessionCookieDomain {
+				cookies = append(cookies, &http.Cookie{
+					Name:   "sessionid",
+					Value:  "",
+					Domain: parent,
+					Path:   "/",
+					MaxAge: -1,
+				})
+			}
+		}
+	}
+	b.client.Jar.SetCookies(targetURL, cookies)
+}
+
 func (b *Bot) loginFailureCooldown(failures int) time.Duration {
 	base := b.cfg.LoginFailureBaseDelay
 	maxDelay := b.cfg.LoginFailureMaxDelay
@@ -388,6 +436,42 @@ func (b *Bot) ensureSession() error {
 
 	// note when new sessions are needed
 	log.Println("101weiqi session expired; starting new session")
+
+	if err := b.loginLocked(); err != nil {
+		return err
+	}
+
+	if !b.hasSessionCookie(homeURLObject) {
+		return errors.New("sessionid cookie not present after login")
+	}
+
+	return nil
+}
+
+// refreshSession clears a revoked sessionid cookie and logs in again.
+// Callers must not hold sessionRWMu.
+func (b *Bot) refreshSession(failedEpoch uint64) error {
+	if b.client == nil || b.client.Jar == nil {
+		return errors.New("HTTP client cookie jar is not initialized")
+	}
+
+	homeURLObject, err := url.Parse(b.cfg.HomeURL)
+	if err != nil {
+		return fmt.Errorf("parsing 101weiqi homepage URL: %w", err)
+	}
+
+	b.loginMu.Lock()
+	defer b.loginMu.Unlock()
+
+	if b.sessionEpoch.Load() != failedEpoch && b.hasSessionCookie(homeURLObject) {
+		return nil
+	}
+
+	log.Println("101weiqi session rejected by server; starting new session")
+	b.clearSessionCookieLocked(homeURLObject)
+	if loginWQURL, parseErr := url.Parse(b.cfg.LoginWQURL); parseErr == nil && loginWQURL.Host != "" && loginWQURL.Host != homeURLObject.Host {
+		b.clearSessionCookieLocked(loginWQURL)
+	}
 
 	if err := b.loginLocked(); err != nil {
 		return err

@@ -246,20 +246,24 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 	var lastStatus int
 	var lastStatusText string
 	var nextRetryAfter time.Duration
+	retriedSession := false
+	skipBackoff := false
 
 	for attempt := 0; attempt <= maxLeaderboardRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("fetching pop URL %s: %w", popURL, err)
 		}
-		if attempt > 0 {
+		if attempt > 0 && !skipBackoff {
 			delay := b.leaderboardRetryDelay(attempt, nextRetryAfter)
 			log.Printf("retrying %s in %v (attempt %d/%d)", popURL, delay.Round(time.Millisecond), attempt, maxLeaderboardRetries)
 			if err := b.sleepContext(ctx, delay); err != nil {
 				return "", fmt.Errorf("fetching pop URL %s: %w", popURL, err)
 			}
 		}
+		skipBackoff = false
 		nextRetryAfter = 0
 
+		epoch := b.sessionEpoch.Load()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, popURL, nil)
 		if err != nil {
 			return "", fmt.Errorf("creating request for pop URL %s: %w", popURL, err)
@@ -278,16 +282,27 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 			continue
 		}
 
+		if isSessionExpiredStatus(response.StatusCode) {
+			drainBody(response.Body)
+			response.Body.Close()
+			sessErr := fmt.Errorf("%w: fetching pop URL %s returned status %d %s", errSessionExpired, popURL, response.StatusCode, response.Status)
+			if !retriedSession && b.client.Jar != nil {
+				retriedSession = true
+				if refreshErr := b.refreshSession(epoch); refreshErr != nil {
+					return "", fmt.Errorf("%w: %w", sessErr, refreshErr)
+				}
+				skipBackoff = true
+				attempt--
+				continue
+			}
+			return "", sessErr
+		}
+
 		if response.StatusCode != http.StatusOK {
 			lastErr = nil
 			lastStatus = response.StatusCode
 			lastStatusText = response.Status
-			var now time.Time
-			if b.now != nil {
-				now = b.now()
-			} else {
-				now = time.Now()
-			}
+			now := b.currentTime()
 			retryAfter := parseRetryAfter(response.Header.Get("Retry-After"), now)
 			drainBody(response.Body)
 			response.Body.Close()
@@ -304,7 +319,17 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 		if b.isLoginRedirect(response) {
 			drainBody(response.Body)
 			response.Body.Close()
-			return "", fmt.Errorf("fetching pop URL %s redirected to login page %s", popURL, response.Request.URL.Path)
+			sessErr := fmt.Errorf("%w: fetching pop URL %s redirected to login page %s", errSessionExpired, popURL, response.Request.URL.Path)
+			if !retriedSession && b.client.Jar != nil {
+				retriedSession = true
+				if refreshErr := b.refreshSession(epoch); refreshErr != nil {
+					return "", fmt.Errorf("%w: %w", sessErr, refreshErr)
+				}
+				skipBackoff = true
+				attempt--
+				continue
+			}
+			return "", sessErr
 		}
 
 		// convert pop URL GET response body to text

@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -262,6 +264,186 @@ func TestInit_AllowDeferredLogin(t *testing.T) {
 		}
 		if id, ok := b.getUserIDFromFriendCache("alice"); !ok || id != "101" {
 			t.Errorf("alice cache = (%q, %v), want (101, true)", id, ok)
+		}
+	})
+}
+
+func TestSessionRecovery_ConcurrentLeaderboardsDeduplicateRelogin(t *testing.T) {
+	var loginPosts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/login/":
+			http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-new", Path: "/"})
+			fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-new">`)
+		case r.URL.Path == "/wq/login/":
+			loginPosts.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "fresh-session", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		case strings.HasPrefix(r.URL.Path, "/guan/pop/"):
+			c, err := r.Cookie("sessionid")
+			if err != nil || c.Value != "fresh-session" {
+				http.Redirect(w, r, "/login/", http.StatusFound)
+				return
+			}
+			fmt.Fprintf(w, `"alice", a b c d e 10, g 20,`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	u, _ := url.Parse(srv.URL + "/home/")
+	jar.SetCookies(u, []*http.Cookie{{Name: "sessionid", Value: "revoked-session", Path: "/"}})
+
+	b, err := New(Config{
+		CacheDir:       t.TempDir(),
+		HomeURL:        srv.URL + "/home/",
+		LoginURL:       srv.URL + "/login/",
+		LoginWQURL:     srv.URL + "/wq/login/",
+		LeaderboardURL: srv.URL + "/guan/pop/",
+		HTTPClient:     &http.Client{Jar: jar},
+	})
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	b.sleep = func(time.Duration) {}
+
+	boards, err := b.concurrentLeaderboardRetrieval(false)
+	if err != nil {
+		t.Fatalf("concurrentLeaderboardRetrieval() failed: %v", err)
+	}
+	if len(boards) != numSkillTestLevels {
+		t.Fatalf("got %d levels, want %d", len(boards), numSkillTestLevels)
+	}
+	if got := loginPosts.Load(); got != 1 {
+		t.Errorf("login POSTs = %d, want 1", got)
+	}
+}
+
+func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
+	t.Run("recovers from revoked session during ensureUserFriended", func(t *testing.T) {
+		var loginPosts, friendPosts atomic.Int32
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/login/":
+				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-2", Path: "/"})
+				fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-2">`)
+			case "/wq/login/":
+				loginPosts.Add(1)
+				http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "fresh-session", Path: "/"})
+				w.WriteHeader(http.StatusOK)
+			case "/u/alice/":
+				c, err := r.Cookie("sessionid")
+				if err != nil || c.Value != "fresh-session" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-alice", Path: "/"})
+				fmt.Fprint(w, `<span class="staruser" userid="101"></span><input name="csrfmiddlewaretoken" value="mid-alice">`)
+			case "/attionuser/":
+				friendPosts.Add(1)
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.NotFound(w, r)
+			}
+		}), true)
+
+		sender := &fakeSender{}
+		wasCached, err := b.ensureUserFriended(makeMessage("user-1", "!profile alice"), sender, "alice")
+		if err != nil || wasCached {
+			t.Fatalf("ensureUserFriended() = (%v, %v), want (false, nil)", wasCached, err)
+		}
+		if loginPosts.Load() != 1 || friendPosts.Load() != 1 {
+			t.Errorf("counts = (login=%d, friend=%d), want (1, 1)", loginPosts.Load(), friendPosts.Load())
+		}
+	})
+
+	t.Run("recovers from 403 in standalone friend under concurrent readers", func(t *testing.T) {
+		var loginPosts atomic.Int32
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/login/":
+				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-2", Path: "/"})
+				fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-2">`)
+			case "/wq/login/":
+				loginPosts.Add(1)
+				http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "fresh-session", Path: "/"})
+				w.WriteHeader(http.StatusOK)
+			case "/u/alice/":
+				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-a", Path: "/"})
+				fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-a">`)
+			case "/attionuser/":
+				c, err := r.Cookie("sessionid")
+				if err != nil || c.Value != "fresh-session" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.NotFound(w, r)
+			}
+		}), true)
+
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := b.friend(ActionUnfriend, "alice", "101"); err != nil {
+					t.Errorf("friend() failed: %v", err)
+				}
+			}()
+		}
+		wg.Wait()
+
+		if loginPosts.Load() != 1 {
+			t.Errorf("login POSTs = %d, want 1", loginPosts.Load())
+		}
+	})
+
+	t.Run("stops after single retry when server keeps returning 401", func(t *testing.T) {
+		var popHits, loginPosts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/login/":
+				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-2", Path: "/"})
+				fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-2">`)
+			case r.URL.Path == "/wq/login/":
+				loginPosts.Add(1)
+				http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "fresh-session", Path: "/"})
+				w.WriteHeader(http.StatusOK)
+			case strings.HasPrefix(r.URL.Path, "/guan/pop/"):
+				popHits.Add(1)
+				w.WriteHeader(http.StatusUnauthorized)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		jar, _ := cookiejar.New(nil)
+		u, _ := url.Parse(srv.URL + "/home/")
+		jar.SetCookies(u, []*http.Cookie{{Name: "sessionid", Value: "old", Path: "/"}})
+
+		b, err := New(Config{
+			CacheDir:       t.TempDir(),
+			HomeURL:        srv.URL + "/home/",
+			LoginURL:       srv.URL + "/login/",
+			LoginWQURL:     srv.URL + "/wq/login/",
+			LeaderboardURL: srv.URL + "/guan/pop/",
+			HTTPClient:     &http.Client{Jar: jar},
+		})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+
+		_, err = b.fetchLeaderboard(false, 1)
+		if !errors.Is(err, errSessionExpired) {
+			t.Fatalf("fetchLeaderboard() error = %v, want errSessionExpired", err)
+		}
+		if loginPosts.Load() != 1 || popHits.Load() != 2 {
+			t.Errorf("counts = (login=%d, pop=%d), want (1, 2)", loginPosts.Load(), popHits.Load())
 		}
 	})
 }

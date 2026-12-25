@@ -47,11 +47,26 @@ func (b *Bot) findCookieValue(resp *http.Response, name string) string {
 }
 
 func (b *Bot) friend(action ActionType, username, targetUserID string) error {
-	page, err := b.fetchProfilePage(username)
-	if err != nil {
+	for attempt := range 2 {
+		epoch := b.sessionEpoch.Load()
+		b.sessionRWMu.RLock()
+		page, err := b.fetchProfilePage(username)
+		if err == nil {
+			err = b.friendWithCSRF(action, username, targetUserID, page)
+		}
+		b.sessionRWMu.RUnlock()
+		if err == nil {
+			return nil
+		}
+		if attempt == 0 && errors.Is(err, errSessionExpired) && b.client != nil && b.client.Jar != nil {
+			if refreshErr := b.refreshSession(epoch); refreshErr != nil {
+				return fmt.Errorf("%w: %w", err, refreshErr)
+			}
+			continue
+		}
 		return err
 	}
-	return b.friendWithCSRF(action, username, targetUserID, page)
+	return errSessionExpired
 }
 
 func (b *Bot) friendWithCSRF(action ActionType, username, targetUserID string, page profilePage) error {
@@ -101,13 +116,17 @@ func (b *Bot) friendWithCSRF(action ActionType, username, targetUserID string, p
 	}
 	defer postResponse.Body.Close()
 
+	if isSessionExpiredStatus(postResponse.StatusCode) {
+		drainBody(postResponse.Body)
+		return fmt.Errorf("%w: friend POST request returned status %d %s", errSessionExpired, postResponse.StatusCode, postResponse.Status)
+	}
 	if postResponse.StatusCode < 200 || postResponse.StatusCode >= 300 {
 		drainBody(postResponse.Body)
 		return fmt.Errorf("friend POST request returned status %d %s", postResponse.StatusCode, postResponse.Status)
 	}
 	if b.isLoginRedirect(postResponse) {
 		drainBody(postResponse.Body)
-		return fmt.Errorf("friend POST request redirected to login page %s", postResponse.Request.URL.Path)
+		return fmt.Errorf("%w: friend POST request redirected to login page %s", errSessionExpired, postResponse.Request.URL.Path)
 	}
 
 	body, err := readBodyLimited(postResponse.Body, maxFriendBodyBytes)
@@ -115,7 +134,7 @@ func (b *Bot) friendWithCSRF(action ActionType, username, targetUserID string, p
 		return fmt.Errorf("reading friend POST response: %w", err)
 	}
 	if b.isHTMLLoginPage(postResponse, body) {
-		return errors.New("friend POST request returned HTML login page")
+		return fmt.Errorf("%w: friend POST request returned HTML login page", errSessionExpired)
 	}
 
 	if action == ActionAddFriend {
