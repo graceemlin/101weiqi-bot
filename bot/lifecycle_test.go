@@ -19,25 +19,29 @@ import (
 )
 
 type fakeDiscordSession struct {
-	mu          sync.Mutex
-	onOpen      func()
-	onClose     func()
-	removed     bool
-	openErr     error
-	closeErr    error
-	intents     discordgo.Intent
-	msgHandlers []func(*discordgo.Session, *discordgo.MessageCreate)
+	mu                  sync.Mutex
+	onOpen              func()
+	onClose             func()
+	removedCount        int
+	openErr             error
+	closeErr            error
+	intents             discordgo.Intent
+	readyHandlers       []func(*discordgo.Session, *discordgo.Ready)
+	interactionHandlers []func(*discordgo.Session, *discordgo.InteractionCreate)
 }
 
 func (f *fakeDiscordSession) AddHandler(handler any) func() {
 	f.mu.Lock()
-	if h, ok := handler.(func(*discordgo.Session, *discordgo.MessageCreate)); ok {
-		f.msgHandlers = append(f.msgHandlers, h)
+	switch h := handler.(type) {
+	case func(*discordgo.Session, *discordgo.Ready):
+		f.readyHandlers = append(f.readyHandlers, h)
+	case func(*discordgo.Session, *discordgo.InteractionCreate):
+		f.interactionHandlers = append(f.interactionHandlers, h)
 	}
 	f.mu.Unlock()
 	return func() {
 		f.mu.Lock()
-		f.removed = true
+		f.removedCount++
 		f.mu.Unlock()
 	}
 }
@@ -144,6 +148,15 @@ func TestRun_ShutdownClosesSessionBeforeDrainingHandlers(t *testing.T) {
 	}
 	if tr.closeIdle.Load() != 1 {
 		t.Errorf("CloseIdleConnections calls = %d, want 1", tr.closeIdle.Load())
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.intents != discordgo.IntentsGuilds {
+		t.Errorf("intents = %v, want %v", fake.intents, discordgo.IntentsGuilds)
+	}
+	if len(fake.readyHandlers) != 1 || len(fake.interactionHandlers) != 1 || fake.removedCount != 2 {
+		t.Errorf("handlers = (ready=%d, interaction=%d, removed=%d), want (1, 1, 2)",
+			len(fake.readyHandlers), len(fake.interactionHandlers), fake.removedCount)
 	}
 }
 

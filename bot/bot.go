@@ -26,7 +26,7 @@ const (
 	defaultCacheDir       = "cache"
 	defaultCacheFile      = "cache/friends.txt"
 	defaultHistogramFile  = "cache/histogram.png"
-	defaultHelpMessage    = "Usage:\n!profile <username> [-ftg]\n!compare <user1> <user2> [-ftg]\nFlags: -f (refresh cache), -t (truncate output), -g (plot histogram)"
+	defaultHelpMessage    = "Commands:\n/profile username:<user> [refresh] [truncate] [graph]\n/compare user1:<user1> user2:<user2> [refresh] [truncate] [graph]\n/help"
 	defaultAttentionURL   = "https://www.101weiqi.com/attionuser/"
 	defaultHomeURL        = "https://www.101weiqi.com/home/"
 	defaultLeaderboardURL = "https://www.101weiqi.com/guan/pop/"
@@ -63,7 +63,7 @@ type Config struct {
 	// HistogramFile is an optional file path for saving rendered histograms to disk.
 	// When empty, histograms render in memory as PNG without writing to disk.
 	HistogramFile string
-	// HelpMessage is the text sent in response to !help.
+	// HelpMessage is the text sent in response to /help.
 	// If empty, DefaultConfig populates a standard usage message.
 	HelpMessage string
 	// GuildID restricts slash command registration to one Discord guild when non-empty.
@@ -416,11 +416,11 @@ func (b *Bot) Run(ctx context.Context) error {
 	}
 
 	removeReady := session.AddHandler(b.onReady)
-	removeHandler := session.AddHandler(b.newMessage)
-	session.SetIntents(discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent)
+	removeInteraction := session.AddHandler(b.onInteractionCreate)
+	session.SetIntents(discordgo.IntentsGuilds)
 
 	if err := session.Open(); err != nil {
-		removeHandler()
+		removeInteraction()
 		removeReady()
 		return fmt.Errorf("opening Discord session: %w", err)
 	}
@@ -429,7 +429,7 @@ func (b *Bot) Run(ctx context.Context) error {
 	<-runCtx.Done()
 
 	// Remove handlers and close the session before waiting so no new handler enters handlerWG.
-	removeHandler()
+	removeInteraction()
 	removeReady()
 	closeErr := session.Close()
 
