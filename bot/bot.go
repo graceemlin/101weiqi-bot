@@ -364,7 +364,7 @@ func (b *Bot) Init() error {
 	b.skillTestCaches = make(map[int]string)
 	b.skillTestCacheMu.Unlock()
 	if b.cfg.CacheDir != "" {
-		if err := os.MkdirAll(b.cfg.CacheDir, 0o755); err != nil {
+		if err := os.MkdirAll(b.cfg.CacheDir, 0o700); err != nil {
 			return fmt.Errorf("creating cache directory: %w", err)
 		}
 	}

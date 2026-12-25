@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -14,6 +15,7 @@ import (
 const (
 	maxUsernameRunes       = 128
 	maxDiscordMessageRunes = 2000
+	redactedValue          = "[REDACTED]"
 )
 
 func noMentions() *discordgo.MessageAllowedMentions {
@@ -95,4 +97,33 @@ func isASCIIDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+func redactSecret(val string) string {
+	if val == "" {
+		return ""
+	}
+	return redactedValue
+}
+
+// String returns a redacted representation of Config with secrets masked.
+func (c Config) String() string {
+	return fmt.Sprintf(
+		"Config{BotToken:%q Username:%q Password:%q CacheDir:%q CacheFile:%q HistogramFile:%q HomeURL:%q LeaderboardURL:%q LoginURL:%q LoginWQURL:%q ProfileURL:%q AttentionURL:%q}",
+		redactSecret(c.BotToken), c.Username, redactSecret(c.Password),
+		c.CacheDir, c.CacheFile, c.HistogramFile,
+		c.HomeURL, c.LeaderboardURL, c.LoginURL, c.LoginWQURL, c.ProfileURL, c.AttentionURL,
+	)
+}
+
+// LogValue implements slog.LogValuer to mask BotToken and Password in structured logs.
+func (c Config) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("bot_token", redactSecret(c.BotToken)),
+		slog.String("username", c.Username),
+		slog.String("password", redactSecret(c.Password)),
+		slog.String("cache_dir", c.CacheDir),
+		slog.String("cache_file", c.CacheFile),
+		slog.String("histogram_file", c.HistogramFile),
+	)
 }

@@ -111,7 +111,7 @@ func (b *Bot) saveFriendCache(friends map[string]string) error {
 
 	// ensure parent directory exists
 	tempDirectory := filepath.Dir(b.cfg.CacheFile)
-	if err := os.MkdirAll(tempDirectory, 0o755); err != nil {
+	if err := os.MkdirAll(tempDirectory, 0o700); err != nil {
 		return fmt.Errorf("creating friend cache directory: %w", err)
 	}
 
@@ -245,7 +245,7 @@ func (b *Bot) saveSkillTestCache(popLevel int, leaderboardText string) error {
 		return nil
 	}
 
-	if err := os.MkdirAll(b.cfg.CacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(b.cfg.CacheDir, 0o700); err != nil {
 		return fmt.Errorf("creating leaderboard cache directory: %w", err)
 	}
 

@@ -1,9 +1,11 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -134,4 +136,34 @@ func TestFetchProfilePage_PathAndNumericUserIDChecks(t *testing.T) {
 			t.Errorf("userID = %q, want empty for non-digit attribute", page.userID)
 		}
 	})
+}
+
+func TestConfig_RedactsSecretsInStringAndSlog(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.BotToken = "super-secret-token"
+	cfg.Username = "myuser"
+	cfg.Password = "super-secret-pass"
+
+	str := cfg.String()
+	for _, secret := range []string{"super-secret-token", "super-secret-pass"} {
+		if strings.Contains(str, secret) {
+			t.Errorf("Config.String() leaked secret %q: %s", secret, str)
+		}
+	}
+	if !strings.Contains(str, redactedValue) || !strings.Contains(str, "myuser") {
+		t.Errorf("Config.String() unexpected output: %s", str)
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	logger.Info("startup", "cfg", cfg)
+	logged := buf.String()
+	for _, secret := range []string{"super-secret-token", "super-secret-pass"} {
+		if strings.Contains(logged, secret) {
+			t.Errorf("slog output leaked secret %q: %s", secret, logged)
+		}
+	}
+	if !strings.Contains(logged, redactedValue) {
+		t.Errorf("slog output missing redaction marker: %s", logged)
+	}
 }

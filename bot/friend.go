@@ -139,9 +139,9 @@ func (b *Bot) friendWithCSRF(ctx context.Context, action ActionType, username, t
 	}
 
 	if action == ActionAddFriend {
-		fmt.Printf("Successfully friended %s!\n", username)
+		fmt.Printf("Successfully friended %q!\n", username)
 	} else {
-		fmt.Printf("Successfully unfriended %s!\n", username)
+		fmt.Printf("Successfully unfriended %q!\n", username)
 	}
 
 	return nil
