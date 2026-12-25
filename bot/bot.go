@@ -194,10 +194,23 @@ func New(cfg Config) (*Bot, error) {
 		if err != nil {
 			return nil, fmt.Errorf("creating cookiejar: %w", err)
 		}
+		var transport http.RoundTripper
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
+			// Keep idle connections for concurrent skill test fetches.
+			cloned := dt.Clone()
+			if cloned.MaxIdleConnsPerHost < numSkillTestLevels {
+				cloned.MaxIdleConnsPerHost = numSkillTestLevels
+			}
+			if cloned.MaxIdleConns > 0 && cloned.MaxIdleConns < cloned.MaxIdleConnsPerHost {
+				cloned.MaxIdleConns = cloned.MaxIdleConnsPerHost
+			}
+			transport = cloned
+		}
 		// set Jar field of Client struct to newly created cookiejar
 		httpClient = &http.Client{
-			Jar:     jar,
-			Timeout: resolved.HTTPTimeout,
+			Jar:       jar,
+			Timeout:   resolved.HTTPTimeout,
+			Transport: transport,
 		}
 	}
 
