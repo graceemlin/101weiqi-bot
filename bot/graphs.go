@@ -2,9 +2,9 @@ package bot
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +14,14 @@ import (
 	"gonum.org/v1/plot"
 	"gonum.org/v1/plot/plotter"
 	"gonum.org/v1/plot/vg"
+	"gonum.org/v1/plot/vg/draw"
+)
+
+const (
+	defaultHistogramName = "histogram.png"
+	baseYAxisTickStep    = 45.0
+	targetYAxisTicks     = 10.0
+	maxYAxisTickCount    = 20
 )
 
 // FillType defines the color scheme for histogram bars.
@@ -28,11 +36,61 @@ const (
 	FillLoser
 )
 
-func (b *Bot) renderGraph(statArray *[23]Statistic, username string, fillType FillType) ([]byte, error) {
+func (b *Bot) histogramNameAndFormat() (string, string) {
 	if b.cfg.HistogramFile == "" {
-		return nil, errors.New("histogram file path is not configured")
+		return defaultHistogramName, "png"
+	}
+	name := filepath.Base(b.cfg.HistogramFile)
+	format := strings.TrimPrefix(strings.ToLower(filepath.Ext(b.cfg.HistogramFile)), ".")
+	return name, format
+}
+
+func formatSecondsTick(seconds float64) string {
+	if seconds >= math.MinInt64 && seconds < float64(math.MaxInt64) {
+		return strconv.FormatInt(int64(seconds), 10) + "s"
+	}
+	return fmt.Sprintf("%.0fs", seconds)
+}
+
+func completionTimeTicks(minVal, maxVal float64) []plot.Tick {
+	if math.IsNaN(minVal) || math.IsNaN(maxVal) || math.IsInf(minVal, 0) || math.IsInf(maxVal, 0) || maxVal <= minVal {
+		return nil
+	}
+	span := maxVal - minVal
+	if math.IsNaN(span) || math.IsInf(span, 0) || span <= 0 {
+		return nil
 	}
 
+	step := baseYAxisTickStep
+	if needed := math.Ceil((span/targetYAxisTicks)/baseYAxisTickStep) * baseYAxisTickStep; needed > step {
+		step = needed
+	}
+	// Guard float64 ULP stalls at large magnitudes (for example >= 2^59).
+	if minVal+step == minVal || maxVal-step == maxVal {
+		step = span / targetYAxisTicks
+		if step <= 0 || math.IsNaN(step) || math.IsInf(step, 0) || minVal+step == minVal {
+			return []plot.Tick{
+				{Value: minVal, Label: formatSecondsTick(minVal)},
+				{Value: maxVal, Label: formatSecondsTick(maxVal)},
+			}
+		}
+	}
+
+	ticks := make([]plot.Tick, 0, maxYAxisTickCount+1)
+	for i := range maxYAxisTickCount + 1 {
+		seconds := minVal + float64(i)*step
+		if seconds > maxVal {
+			break
+		}
+		ticks = append(ticks, plot.Tick{
+			Value: seconds,
+			Label: formatSecondsTick(seconds),
+		})
+	}
+	return ticks
+}
+
+func (b *Bot) renderGraph(statArray *[numSkillTestLevels + 1]Statistic, username string, fillType FillType) ([]byte, error) {
 	// extract relevant values from the array of Statistics
 	completionTimes := make(plotter.Values, numSkillTestLevels)
 	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
@@ -82,21 +140,14 @@ func (b *Bot) renderGraph(statArray *[23]Statistic, username string, fillType Fi
 		return ticks
 	})
 
-	histogram.Y.Tick.Marker = plot.TickerFunc(func(min, max float64) []plot.Tick {
-		var ticks []plot.Tick
-		for seconds := min; seconds <= max; seconds += 45 {
-			ticks = append(ticks, plot.Tick{
-				Value: float64(seconds),
-				Label: fmt.Sprintf("%ds", int(seconds)),
-			})
-		}
-		return ticks
-	})
+	histogram.Y.Tick.Marker = plot.TickerFunc(completionTimeTicks)
 
-	// rotate x-axis labels
-	histogram.X.Tick.Label.Rotation = -45
+	// Rotate x-axis labels clockwise 45 degrees and anchor top-left below ticks.
+	histogram.X.Tick.Label.Rotation = -math.Pi / 4
+	histogram.X.Tick.Label.XAlign = draw.XLeft
+	histogram.X.Tick.Label.YAlign = draw.YTop
 
-	format := strings.TrimPrefix(strings.ToLower(filepath.Ext(b.cfg.HistogramFile)), ".")
+	_, format := b.histogramNameAndFormat()
 	writerTo, err := histogram.WriterTo(6*vg.Inch, 4*vg.Inch, format)
 	if err != nil {
 		return nil, fmt.Errorf("rendering histogram plot: %w", err)
@@ -111,6 +162,10 @@ func (b *Bot) renderGraph(statArray *[23]Statistic, username string, fillType Fi
 }
 
 func (b *Bot) writeHistogramFile(data []byte) error {
+	if b.cfg.HistogramFile == "" {
+		return nil
+	}
+
 	b.graphMu.Lock()
 	defer b.graphMu.Unlock()
 
@@ -153,7 +208,7 @@ func (b *Bot) writeHistogramFile(data []byte) error {
 	return nil
 }
 
-func (b *Bot) createAndSendGraph(statArray *[23]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session discordSender) error {
+func (b *Bot) createAndSendGraph(statArray *[numSkillTestLevels + 1]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session discordSender) error {
 	imgBytes, err := b.renderGraph(statArray, username, fillType)
 	if err != nil {
 		return err
@@ -161,7 +216,8 @@ func (b *Bot) createAndSendGraph(statArray *[23]Statistic, username string, fill
 	if err := b.writeHistogramFile(imgBytes); err != nil {
 		return err
 	}
-	if _, err := session.ChannelFileSend(message.ChannelID, filepath.Base(b.cfg.HistogramFile), bytes.NewReader(imgBytes)); err != nil {
+	filename, _ := b.histogramNameAndFormat()
+	if _, err := session.ChannelFileSend(message.ChannelID, filename, bytes.NewReader(imgBytes)); err != nil {
 		return fmt.Errorf("sending histogram image: %w", err)
 	}
 	return nil

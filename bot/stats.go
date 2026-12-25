@@ -226,7 +226,17 @@ func formatProfileStats(username string, popToCachedLeaderboardText map[int]stri
 	return results.String(), userData
 }
 
-func formatComparisonStats(username1, username2 string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData, fullData, error) {
+func comparisonFillTypes(wins, losses int) (FillType, FillType) {
+	if wins > losses {
+		return FillWinner, FillLoser
+	}
+	if wins < losses {
+		return FillLoser, FillWinner
+	}
+	return FillStandard, FillStandard
+}
+
+func formatComparisonStats(username1, username2 string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData, fullData, int, int, error) {
 	const compareBorder = "========================================================="
 
 	var compareResults strings.Builder
@@ -257,7 +267,7 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 		// generate diff prefix
 		currentLevelComparison, err := compareStatistics(currentUser1Statistic, currentUser2Statistic)
 		if err != nil {
-			return "", fullData{}, fullData{}, fmt.Errorf("comparing stats for level %s: %w", level, err)
+			return "", fullData{}, fullData{}, 0, 0, fmt.Errorf("comparing stats for level %s: %w", level, err)
 		}
 
 		// update comparison stats
@@ -330,7 +340,7 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 	// add comparison stats
 	fmt.Fprintf(&compareResults, "%s\n+ Wins: %d\n- Losses: %d\n! Ties: %d\n*** No Contest: %d\n```", compareBorder, wins, losses, ties, nocontest)
 
-	return compareResults.String(), user1Data, user2Data, nil
+	return compareResults.String(), user1Data, user2Data, wins, losses, nil
 }
 
 func (b *Bot) addFriendRemote(ctx context.Context, username string) error {
@@ -491,7 +501,7 @@ func (b *Bot) runComparisonStats(ctx context.Context, message *discordgo.Message
 		return
 	}
 
-	formatted, user1Data, user2Data, err := formatComparisonStats(username1, username2, popToCachedLeaderboardText, flags.truncateResults)
+	formatted, user1Data, user2Data, wins, losses, err := formatComparisonStats(username1, username2, popToCachedLeaderboardText, flags.truncateResults)
 	if err != nil {
 		log.Printf("Error formatting comparison stats for %q vs %q: %v", username1, username2, err)
 		_ = sendChannelMessage(session, message.ChannelID, "Error formatting skill test comparison.")
@@ -504,11 +514,12 @@ func (b *Bot) runComparisonStats(ctx context.Context, message *discordgo.Message
 	}
 
 	if flags.makeGraph {
-		if err := b.createAndSendGraph(&user1Data.userStats, username1, FillStandard, message, session); err != nil {
+		fill1, fill2 := comparisonFillTypes(wins, losses)
+		if err := b.createAndSendGraph(&user1Data.userStats, username1, fill1, message, session); err != nil {
 			log.Printf("Error generating/sending histogram for %q: %v", username1, err)
 			_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username1))
 		}
-		if err := b.createAndSendGraph(&user2Data.userStats, username2, FillStandard, message, session); err != nil {
+		if err := b.createAndSendGraph(&user2Data.userStats, username2, fill2, message, session); err != nil {
 			log.Printf("Error generating/sending histogram for %q: %v", username2, err)
 			_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username2))
 		}

@@ -235,9 +235,12 @@ func TestFormatComparisonStats(t *testing.T) {
 		// Levels 4..22: neither -> 19 no contest (***)
 	}
 
-	out, u1, u2, err := formatComparisonStats("alice", "bob", leaderboards, false)
+	out, u1, u2, wins, losses, err := formatComparisonStats("alice", "bob", leaderboards, false)
 	if err != nil {
 		t.Fatalf("formatComparisonStats: %v", err)
+	}
+	if wins != 1 || losses != 1 {
+		t.Errorf("wins/losses = (%d, %d), want (1, 1)", wins, losses)
 	}
 	if u1.hardestLevelPassed != "14K" || u2.hardestLevelPassed != "13K" {
 		t.Errorf("hardest levels = (%q, %q), want (14K, 13K)", u1.hardestLevelPassed, u2.hardestLevelPassed)
@@ -262,16 +265,28 @@ func TestFormatComparisonStats(t *testing.T) {
 	}
 }
 
+func TestComparisonFillTypes(t *testing.T) {
+	if f1, f2 := comparisonFillTypes(5, 2); f1 != FillWinner || f2 != FillLoser {
+		t.Errorf("comparisonFillTypes(5, 2) = (%v, %v), want (FillWinner, FillLoser)", f1, f2)
+	}
+	if f1, f2 := comparisonFillTypes(2, 5); f1 != FillLoser || f2 != FillWinner {
+		t.Errorf("comparisonFillTypes(2, 5) = (%v, %v), want (FillLoser, FillWinner)", f1, f2)
+	}
+	if f1, f2 := comparisonFillTypes(3, 3); f1 != FillStandard || f2 != FillStandard {
+		t.Errorf("comparisonFillTypes(3, 3) = (%v, %v), want (FillStandard, FillStandard)", f1, f2)
+	}
+}
+
 func TestFormatComparisonStats_SkipsMalformedNonNumericEntries(t *testing.T) {
 	leaderboards := map[int]string{
 		1: `"alice", a b c d e NOTANUM, g 20, "bob", a b c d e 9, g 15,`,
 	}
-	_, u1, u2, err := formatComparisonStats("alice", "bob", leaderboards, false)
+	_, u1, u2, wins, losses, err := formatComparisonStats("alice", "bob", leaderboards, false)
 	if err != nil {
 		t.Fatalf("formatComparisonStats unexpected error: %v", err)
 	}
-	if u1.userStats[1].Correct != "N/A" || u2.userStats[1].Correct != "9" {
-		t.Errorf("got u1=%+v u2=%+v", u1.userStats[1], u2.userStats[1])
+	if u1.userStats[1].Correct != "N/A" || u2.userStats[1].Correct != "9" || wins != 0 || losses != 1 {
+		t.Errorf("got u1=%+v u2=%+v wins=%d losses=%d", u1.userStats[1], u2.userStats[1], wins, losses)
 	}
 }
 
@@ -660,7 +675,7 @@ func TestFormatStatsExactOutput(t *testing.T) {
 		t.Errorf("formatProfileStats full row format mismatch:\n%s", fullProfile)
 	}
 
-	gotCompare, _, _, err := formatComparisonStats("alice", "bob", leaderboards, true)
+	gotCompare, _, _, _, _, err := formatComparisonStats("alice", "bob", leaderboards, true)
 	if err != nil {
 		t.Fatalf("formatComparisonStats: %v", err)
 	}
@@ -681,7 +696,7 @@ func TestFormatStatsExactOutput(t *testing.T) {
 		t.Errorf("formatComparisonStats truncated mismatch:\ngot:\n%s\nwant:\n%s", gotCompare, wantCompare)
 	}
 
-	fullCompare, _, _, err := formatComparisonStats("alice", "bob", leaderboards, false)
+	fullCompare, _, _, _, _, err := formatComparisonStats("alice", "bob", leaderboards, false)
 	if err != nil {
 		t.Fatalf("formatComparisonStats full: %v", err)
 	}

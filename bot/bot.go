@@ -60,8 +60,8 @@ type Config struct {
 	// CacheFile is the file path for persisting friend username-to-userID mappings.
 	// An empty value disables disk persistence of the friend cache.
 	CacheFile string
-	// HistogramFile is the file path for histogram plot output.
-	// If empty, commands invoked with -g report a histogram error.
+	// HistogramFile is an optional file path for saving rendered histograms to disk.
+	// When empty, histograms render in memory as PNG without writing to disk.
 	HistogramFile string
 	// HelpMessage is the text sent in response to !help.
 	// If empty, DefaultConfig populates a standard usage message.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -53,8 +54,8 @@ func (s *graphTestSender) ChannelFileSend(channelID, name string, r io.Reader, _
 	return &discordgo.Message{ChannelID: channelID}, nil
 }
 
-func makeGraphTestStats(baseSeconds int) [23]Statistic {
-	var stats [23]Statistic
+func makeGraphTestStats(baseSeconds int) [numSkillTestLevels + 1]Statistic {
+	var stats [numSkillTestLevels + 1]Statistic
 	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
 		stats[lvl] = Statistic{
 			Correct: "10",
@@ -84,7 +85,7 @@ func TestCreateAndSendGraph_Concurrent(t *testing.T) {
 		channelID string
 		username  string
 		fillType  FillType
-		stats     [23]Statistic
+		stats     [numSkillTestLevels + 1]Statistic
 	}
 	fills := []FillType{FillStandard, FillWinner, FillLoser}
 	const numCallers = 4
@@ -201,19 +202,22 @@ func TestCreateAndSendGraph_EmptyHistogramFile(t *testing.T) {
 
 	stats := makeGraphTestStats(10)
 	sender := &graphTestSender{}
-	if err := b.createAndSendGraph(&stats, "alice", FillStandard, makeGraphTestMessage("chan-1"), sender); err == nil {
-		t.Fatalf("expected error for empty HistogramFile, got nil")
+	if err := b.createAndSendGraph(&stats, "alice", FillStandard, makeGraphTestMessage("chan-1"), sender); err != nil {
+		t.Fatalf("createAndSendGraph with empty HistogramFile failed: %v", err)
 	}
 
-	if len(sender.uploads) != 0 {
-		t.Errorf("expected 0 uploads, got %d", len(sender.uploads))
+	if len(sender.uploads) != 1 || sender.uploads[0].name != defaultHistogramName {
+		t.Fatalf("uploads = %+v, want 1 upload named %q", sender.uploads, defaultHistogramName)
+	}
+	if _, err := png.Decode(bytes.NewReader(sender.uploads[0].data)); err != nil {
+		t.Errorf("uploaded payload is not a valid PNG: %v", err)
 	}
 	entries, err := os.ReadDir(workDir)
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
 	if len(entries) != 0 {
-		t.Errorf("expected no files created, found %d entries", len(entries))
+		t.Errorf("expected no files written to disk, found %d entries", len(entries))
 	}
 }
 
@@ -395,10 +399,10 @@ func TestCreateAndSendGraph_InvalidExtension(t *testing.T) {
 			if len(sender.uploads) != 0 {
 				t.Errorf("expected 0 uploads, got %d", len(sender.uploads))
 			}
-			if _, err := os.Stat(histPath); !os.IsNotExist(err) {
+			if _, err := os.Stat(histPath); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("expected %s not to exist, stat err = %v", histPath, err)
 			}
-			if _, err := os.Stat(parentDir); !os.IsNotExist(err) {
+			if _, err := os.Stat(parentDir); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("expected parent directory %s not to be created, stat err = %v", parentDir, err)
 			}
 		})
@@ -431,4 +435,70 @@ func TestCreateAndSendGraph_SendError(t *testing.T) {
 	if _, err := png.Decode(bytes.NewReader(diskBytes)); err != nil {
 		t.Errorf("written HistogramFile is not a valid PNG: %v", err)
 	}
+}
+
+func TestCompletionTimeTicks_BoundsAndEdgeCases(t *testing.T) {
+	t.Run("normal range keeps 45s steps", func(t *testing.T) {
+		ticks := completionTimeTicks(0, 180)
+		if len(ticks) != 5 {
+			t.Fatalf("got %d ticks (%+v), want 5", len(ticks), ticks)
+		}
+		if ticks[0].Label != "0s" || ticks[1].Label != "45s" || ticks[4].Label != "180s" {
+			t.Errorf("unexpected tick labels: %+v", ticks)
+		}
+	})
+
+	t.Run("huge and 2^59 ranges cap tick count without stalling", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			min, max float64
+		}{
+			{"unix timestamp", 0, 1_700_000_000},
+			{"2^59 boundary", float64(uint64(1) << 59), float64(uint64(1)<<59) + 1e16},
+			{"huge span", 0, 1e20},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ticks := completionTimeTicks(tc.min, tc.max)
+				if len(ticks) == 0 || len(ticks) > maxYAxisTickCount+1 {
+					t.Errorf("tick count = %d, want in [1, %d]", len(ticks), maxYAxisTickCount+1)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid and non-finite ranges return nil", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			min, max float64
+		}{
+			{"equal", 10, 10},
+			{"inverted", 20, 10},
+			{"NaN min", math.NaN(), 10},
+			{"NaN max", 0, math.NaN()},
+			{"Inf max", 0, math.Inf(1)},
+			{"Inf min", math.Inf(-1), 10},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if ticks := completionTimeTicks(tc.min, tc.max); ticks != nil {
+					t.Errorf("ticks = %+v, want nil", ticks)
+				}
+			})
+		}
+	})
+
+	t.Run("renderGraph handles huge completion time without OOM", func(t *testing.T) {
+		b, err := New(Config{})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		var stats [numSkillTestLevels + 1]Statistic
+		stats[1] = Statistic{Correct: "10", Time: "1700000000"}
+		data, err := b.renderGraph(&stats, "alice", FillStandard)
+		if err != nil {
+			t.Fatalf("renderGraph(): %v", err)
+		}
+		if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+			t.Errorf("rendered image is not a valid PNG: %v", err)
+		}
+	})
 }
