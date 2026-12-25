@@ -13,7 +13,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/bwmarrin/discordgo"
 )
 
 // Statistic holds puzzle completion performance for a single level.
@@ -426,126 +425,6 @@ func (b *Bot) ensureFriendCached(ctx context.Context, username string) (bool, er
 		return false, err
 	}
 	return false, nil
-}
-
-// ensureUserFriended adds username to the friends list and cache if absent
-// and reports failures to the legacy Discord channel sender.
-func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username string) (bool, error) {
-	if username == b.cfg.Username {
-		if _, isCached := b.getUserIDFromFriendCache(username); !isCached {
-			_ = sendChannelMessage(session, message.ChannelID, selfLookupMessage)
-			return false, errInvalidProfile
-		}
-	}
-	wasCached, err := b.ensureFriendCached(ctx, username)
-	if err == nil {
-		return wasCached, nil
-	}
-
-	log.Printf("Error preparing user %q: %v", username, err)
-	_ = sendChannelMessage(session, message.ChannelID, friendErrorMessage(username, err))
-	return false, err
-}
-
-func (b *Bot) runProfileStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username string, flags commandFlags) {
-	cached, err := b.ensureUserFriended(ctx, message, session, username)
-	if err != nil {
-		return
-	}
-	if cached && b.needsLeaderboardRefresh() {
-		cached = false
-	}
-
-	// print loading message
-	if flags.forceInvalidation {
-		invalidationMessage := fmt.Sprintf("Fetching updated Skill Test Results for %s.", username)
-		_ = sendChannelMessage(session, message.ChannelID, invalidationMessage)
-		cached = false
-	} else if !cached {
-		loadingMessage := fmt.Sprintf("Fetching Skill Test Results for %s.", username)
-		_ = sendChannelMessage(session, message.ChannelID, loadingMessage)
-	}
-
-	// load leaderboard information
-	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(ctx, cached)
-	if err != nil {
-		log.Printf("Error retrieving leaderboards for %q: %v", username, err)
-		_ = sendChannelMessage(session, message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
-		return
-	}
-
-	formatted, userData := formatProfileStats(username, popToCachedLeaderboardText, flags.truncateResults)
-
-	// print result
-	if err := sendChannelMessage(session, message.ChannelID, formatted); err != nil {
-		return
-	}
-
-	if flags.makeGraph {
-		if err := b.createAndSendGraph(&userData.userStats, username, FillStandard, message, session); err != nil {
-			log.Printf("Error generating/sending histogram for %q: %v", username, err)
-			_ = sendChannelMessage(session, message.ChannelID, "Error generating histogram.")
-		}
-	}
-}
-
-func (b *Bot) runComparisonStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username1, username2 string, flags commandFlags) {
-	// cached check is true if both user profiles were previously queried
-	cached := true
-	for _, username := range [2]string{username1, username2} {
-		wasCached, err := b.ensureUserFriended(ctx, message, session, username)
-		if err != nil {
-			if errors.Is(err, errInvalidProfile) {
-				_ = sendChannelMessage(session, message.ChannelID, "Please try again with two valid 101weiqi usernames")
-			}
-			return
-		}
-		cached = cached && wasCached
-	}
-	if cached && b.needsLeaderboardRefresh() {
-		cached = false
-	}
-
-	// send loading messages
-	if flags.forceInvalidation {
-		invalidationMessage := fmt.Sprintf("Fetching updated Skill Test Comparison for %s vs %s.", username1, username2)
-		_ = sendChannelMessage(session, message.ChannelID, invalidationMessage)
-		cached = false
-	} else if !cached {
-		loadingMessage := fmt.Sprintf("Fetching Skill Test Comparison for %s vs %s.", username1, username2)
-		_ = sendChannelMessage(session, message.ChannelID, loadingMessage)
-	}
-
-	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(ctx, cached)
-	if err != nil {
-		log.Printf("Error retrieving leaderboards for %q vs %q: %v", username1, username2, err)
-		_ = sendChannelMessage(session, message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
-		return
-	}
-
-	formatted, user1Data, user2Data, wins, losses, err := formatComparisonStats(username1, username2, popToCachedLeaderboardText, flags.truncateResults)
-	if err != nil {
-		log.Printf("Error formatting comparison stats for %q vs %q: %v", username1, username2, err)
-		_ = sendChannelMessage(session, message.ChannelID, "Error formatting skill test comparison.")
-		return
-	}
-
-	// print result
-	if err := sendChannelMessage(session, message.ChannelID, formatted); err != nil {
-		return
-	}
-
-	if flags.makeGraph {
-		fill1, fill2 := comparisonFillTypes(wins, losses)
-		if err := b.createAndSendGraph(&user1Data.userStats, username1, fill1, message, session); err != nil {
-			log.Printf("Error generating/sending histogram for %q: %v", username1, err)
-			_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username1))
-		}
-		if err := b.createAndSendGraph(&user2Data.userStats, username2, fill2, message, session); err != nil {
-			log.Printf("Error generating/sending histogram for %q: %v", username2, err)
-			_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username2))
-		}
-	}
 }
 
 func compareStatistics(stat1, stat2 Statistic) (string, error) {

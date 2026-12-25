@@ -17,18 +17,49 @@ import (
 
 func TestAllowedMentions_NonNilEmptySlice(t *testing.T) {
 	b := setupHandlerBot(t, http.NotFoundHandler(), true)
-	sender := &fakeSender{}
-	b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile @everyone"))
+	resp := &fakeInteractionResponder{}
+	b.handleInteraction(context.Background(), resp, makeSlashInteraction("user-1", "profile", strOpt("username", "@everyone")))
 
-	if len(sender.sends) != 1 {
-		t.Fatalf("got %d sends, want 1", len(sender.sends))
+	if len(resp.edits) != 1 {
+		t.Fatalf("got %d edits, want 1", len(resp.edits))
 	}
-	am := sender.sends[0].AllowedMentions
+	am := resp.edits[0].allowedMentions
 	if am == nil {
 		t.Fatal("AllowedMentions = nil, want non-nil")
 	}
 	if am.Parse == nil || len(am.Parse) != 0 {
 		t.Errorf("AllowedMentions.Parse = %#v, want non-nil empty slice", am.Parse)
+	}
+}
+
+func TestValidateUsername(t *testing.T) {
+	valid := []string{"alice", "围棋123", "a.b_c-1", strings.Repeat("a", maxUsernameRunes)}
+	for _, u := range valid {
+		if err := validateUsername(u); err != nil {
+			t.Errorf("validateUsername(%q) unexpected error: %v", u, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		".",
+		"..",
+		"a/b",
+		`a\b`,
+		"a?b",
+		"a#b",
+		"a:b",
+		"a`b",
+		"a b",
+		"a\nb",
+		"a\x00b",
+		"a\x7fb",
+		strings.Repeat("x", maxUsernameRunes+1),
+	}
+	for _, u := range invalid {
+		if err := validateUsername(u); err == nil {
+			t.Errorf("validateUsername(%q) = nil, want error", u)
+		}
 	}
 }
 
@@ -54,57 +85,42 @@ func TestTruncateDiscordMessage(t *testing.T) {
 	}
 }
 
-func TestHandleMessage_IgnoresBotAuthors(t *testing.T) {
+func TestHandleInteraction_BotAuthorAndPreSessionValidation(t *testing.T) {
 	var httpCalls atomic.Int32
 	b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		httpCalls.Add(1)
 		http.Error(w, "unexpected", http.StatusInternalServerError)
 	}), false)
 
-	msg := &discordgo.MessageCreate{
-		Message: &discordgo.Message{
-			ChannelID: "chan-1",
-			Author:    &discordgo.User{ID: "other-bot", Bot: true},
-			Content:   "!help",
-		},
-	}
-	sender := &fakeSender{}
-	b.handleMessage(sender, "bot-id", msg)
-	if len(sender.messages) != 0 || httpCalls.Load() != 0 {
-		t.Errorf("bot message was not ignored: msgs=%v calls=%d", sender.messages, httpCalls.Load())
-	}
+	t.Run("ignores bot authors", func(t *testing.T) {
+		ic := makeSlashInteraction("other-bot", "help")
+		ic.Member.User.Bot = true
+		resp := &fakeInteractionResponder{}
+		b.handleInteraction(context.Background(), resp, ic)
+		if len(resp.responses) != 0 || len(resp.edits) != 0 || httpCalls.Load() != 0 {
+			t.Errorf("bot interaction was not ignored: responses=%d edits=%d calls=%d",
+				len(resp.responses), len(resp.edits), httpCalls.Load())
+		}
+	})
 
-	t.Run("validates args and username before ensureSession", func(t *testing.T) {
-		for _, cmd := range []string{"!profile", "!profile ..", "!profile alice -ffx", "!compare a/b c"} {
-			s := &fakeSender{}
-			b.handleMessage(s, "bot-id", makeMessage("user-1", cmd))
-			if len(s.messages) != 1 {
-				t.Errorf("%q sent %d messages (%v), want 1", cmd, len(s.messages), s.messages)
+	t.Run("validates options and username before deferring or ensureSession", func(t *testing.T) {
+		cases := []*discordgo.InteractionCreate{
+			makeSlashInteraction("user-1", "profile"),
+			makeSlashInteraction("user-1", "profile", strOpt("username", "..")),
+			makeSlashInteraction("user-1", "compare", strOpt("user1", "a/b"), strOpt("user2", "c")),
+			makeSlashInteraction("user-1", "compare", strOpt("user1", "botaccount"), strOpt("user2", "c")),
+		}
+		for i, ic := range cases {
+			resp := &fakeInteractionResponder{}
+			b.handleInteraction(context.Background(), resp, ic)
+			if len(resp.responses) != 1 || len(resp.edits) != 0 || resp.responses[0].Data.Flags != discordgo.MessageFlagsEphemeral {
+				t.Errorf("case %d: responses=%+v edits=%+v, want 1 ephemeral response", i, resp.responses, resp.edits)
 			}
 			if httpCalls.Load() != 0 {
-				t.Errorf("%q made %d HTTP calls, want 0", cmd, httpCalls.Load())
+				t.Errorf("case %d made %d HTTP calls, want 0", i, httpCalls.Load())
 			}
 		}
 	})
-}
-
-func TestValidateUsername(t *testing.T) {
-	valid := []string{"alice", "围棋123", "a.b_c-1", strings.Repeat("a", maxUsernameRunes)}
-	for _, u := range valid {
-		if err := validateUsername(u); err != nil {
-			t.Errorf("validateUsername(%q) unexpected error: %v", u, err)
-		}
-	}
-
-	invalid := []string{
-		"", ".", "..", "a/b", `a\b`, "a?b", "a#b", "a:b", "a`b", "a b", "a\nb", "a\x00b", "a\x7fb",
-		strings.Repeat("x", maxUsernameRunes+1),
-	}
-	for _, u := range invalid {
-		if err := validateUsername(u); err == nil {
-			t.Errorf("validateUsername(%q) = nil, want error", u)
-		}
-	}
 }
 
 func TestFetchProfilePage_PathAndNumericUserIDChecks(t *testing.T) {

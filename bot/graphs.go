@@ -271,15 +271,3 @@ func (b *Bot) buildHistogramFile(statArray *[numSkillTestLevels + 1]Statistic, u
 		Reader:      bytes.NewReader(imgBytes),
 	}, nil
 }
-
-func (b *Bot) createAndSendGraph(statArray *[numSkillTestLevels + 1]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session discordSender) error {
-	imgBytes, err := b.renderAndSaveGraph(statArray, username, fillType)
-	if err != nil {
-		return err
-	}
-	filename, _ := b.histogramNameAndFormat()
-	if _, err := session.ChannelFileSend(message.ChannelID, filename, bytes.NewReader(imgBytes)); err != nil {
-		return fmt.Errorf("sending histogram image: %w", err)
-	}
-	return nil
-}

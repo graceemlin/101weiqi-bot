@@ -36,8 +36,8 @@ func TestLeaderboardEpoch_RefreshesAfterTransientFailure(t *testing.T) {
 	seedCachedLeaderboards(t, b, "stale-without-carol")
 
 	// First query adds carol to friend cache, then fails on level 13.
-	sender1 := &fakeSender{}
-	b.handleMessage(sender1, "bot-id", makeMessage("user-1", "!profile carol -t"))
+	resp1 := &fakeInteractionResponder{}
+	b.handleInteraction(context.Background(), resp1, makeSlashInteraction("user-1", "profile", strOpt("username", "carol"), boolOpt("truncate", true)))
 	if _, ok := b.getUserIDFromFriendCache("carol"); !ok {
 		t.Fatal("expected carol in friend cache")
 	}
@@ -45,19 +45,19 @@ func TestLeaderboardEpoch_RefreshesAfterTransientFailure(t *testing.T) {
 	// Second query must still refresh all 22 levels instead of serving stale cache.
 	failLevel13.Store(false)
 	leaderboardHits.Store(0)
-	sender2 := &fakeSender{}
-	b.handleMessage(sender2, "bot-id", makeMessage("user-1", "!profile carol -t"))
+	resp2 := &fakeInteractionResponder{}
+	b.handleInteraction(context.Background(), resp2, makeSlashInteraction("user-1", "profile", strOpt("username", "carol"), boolOpt("truncate", true)))
 	if got := leaderboardHits.Load(); got != numSkillTestLevels {
 		t.Errorf("recovery leaderboard hits = %d, want %d", got, numSkillTestLevels)
 	}
-	if !strings.Contains(strings.Join(sender2.messages, "\n"), "Highest Level Passed: 7D") {
-		t.Errorf("expected fresh stats for carol, got %v", sender2.messages)
+	if !strings.Contains(resp2.lastContent(), "Highest Level Passed: 7D") {
+		t.Errorf("expected fresh stats for carol, got %q", resp2.lastContent())
 	}
 
 	// Third query uses cache with zero HTTP requests.
 	leaderboardHits.Store(0)
-	sender3 := &fakeSender{}
-	b.handleMessage(sender3, "bot-id", makeMessage("user-1", "!profile carol -t"))
+	resp3 := &fakeInteractionResponder{}
+	b.handleInteraction(context.Background(), resp3, makeSlashInteraction("user-1", "profile", strOpt("username", "carol"), boolOpt("truncate", true)))
 	if got := leaderboardHits.Load(); got != 0 {
 		t.Errorf("cached leaderboard hits = %d, want 0", got)
 	}
@@ -82,20 +82,20 @@ func TestLeaderboardEpoch_RefreshesAfterCompareSecondUserTypo(t *testing.T) {
 	seedCachedLeaderboards(t, b, "stale-without-dave")
 
 	// Compare adds dave, then fails on missing second user before refreshing.
-	sender1 := &fakeSender{}
-	b.handleMessage(sender1, "bot-id", makeMessage("user-1", "!compare dave ghost"))
+	resp1 := &fakeInteractionResponder{}
+	b.handleInteraction(context.Background(), resp1, makeSlashInteraction("user-1", "compare", strOpt("user1", "dave"), strOpt("user2", "ghost")))
 	if leaderboardHits.Load() != 0 {
 		t.Fatalf("expected 0 leaderboard hits on typo compare, got %d", leaderboardHits.Load())
 	}
 
 	// Next profile lookup for dave must refresh leaderboards.
-	sender2 := &fakeSender{}
-	b.handleMessage(sender2, "bot-id", makeMessage("user-1", "!profile dave -t"))
+	resp2 := &fakeInteractionResponder{}
+	b.handleInteraction(context.Background(), resp2, makeSlashInteraction("user-1", "profile", strOpt("username", "dave"), boolOpt("truncate", true)))
 	if got := leaderboardHits.Load(); got != numSkillTestLevels {
 		t.Errorf("leaderboard hits = %d, want %d", got, numSkillTestLevels)
 	}
-	if !strings.Contains(strings.Join(sender2.messages, "\n"), "Highest Level Passed: 7D") {
-		t.Errorf("expected fresh stats for dave, got %v", sender2.messages)
+	if !strings.Contains(resp2.lastContent(), "Highest Level Passed: 7D") {
+		t.Errorf("expected fresh stats for dave, got %q", resp2.lastContent())
 	}
 }
 

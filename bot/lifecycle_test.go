@@ -219,10 +219,10 @@ func TestFetchProfilePage_Only404WrapsNotFound(t *testing.T) {
 				t.Errorf("errors.Is(err, errProfileNotFound) = %v, want %v (err=%v)", got, tc.wantNotFound, err)
 			}
 
-			sender := &fakeSender{}
-			b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice"))
-			if len(sender.messages) != 1 || !strings.Contains(sender.messages[0], tc.wantReplySub) {
-				t.Errorf("messages = %v, want substring %q", sender.messages, tc.wantReplySub)
+			resp := &fakeInteractionResponder{}
+			b.handleInteraction(context.Background(), resp, makeSlashInteraction("user-1", "profile", strOpt("username", "alice")))
+			if len(resp.edits) != 1 || !strings.Contains(resp.edits[0].content, tc.wantReplySub) {
+				t.Errorf("edits = %+v, want substring %q", resp.edits, tc.wantReplySub)
 			}
 		})
 	}

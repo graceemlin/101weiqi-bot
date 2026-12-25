@@ -15,6 +15,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 func TestLimits_CommandSemaphoreAndCooldown(t *testing.T) {
@@ -54,21 +56,24 @@ func TestLimits_CommandSemaphoreAndCooldown(t *testing.T) {
 			t.Fatalf("addToFriendCache: %v", err)
 		}
 
-		sender1 := &fakeSender{}
+		resp1 := &fakeInteractionResponder{}
 		done1 := make(chan struct{})
 		go func() {
 			defer close(done1)
-			b.handleMessage(sender1, "bot-id", makeMessage("user-1", "!profile alice -ft"))
+			b.handleInteraction(context.Background(), resp1, makeSlashInteraction("user-1", "profile",
+				strOpt("username", "alice"), boolOpt("refresh", true), boolOpt("truncate", true)))
 		}()
 
 		<-started
-		sender2 := &fakeSender{}
-		b.handleMessage(sender2, "bot-id", makeMessage("user-2", "!profile alice -ft"))
+		resp2 := &fakeInteractionResponder{}
+		b.handleInteraction(context.Background(), resp2, makeSlashInteraction("user-2", "profile",
+			strOpt("username", "alice"), boolOpt("refresh", true), boolOpt("truncate", true)))
 		close(release)
 		<-done1
 
-		if len(sender2.messages) != 1 || !strings.Contains(sender2.messages[0], "Bot is busy") {
-			t.Errorf("second caller messages = %v, want busy message", sender2.messages)
+		if len(resp2.responses) != 1 || resp2.responses[0].Data.Flags != discordgo.MessageFlagsEphemeral ||
+			len(resp2.edits) != 0 || !strings.Contains(resp2.lastContent(), "Bot is busy") {
+			t.Errorf("second caller response = %+v, want ephemeral busy message", resp2.responses)
 		}
 	})
 
@@ -88,34 +93,39 @@ func TestLimits_CommandSemaphoreAndCooldown(t *testing.T) {
 		}
 		seedCachedLeaderboards(t, b, `"alice", a b c d e 10, g 20,`)
 
-		s1 := &fakeSender{}
-		b.handleMessage(s1, "bot-id", makeMessage("user-1", "!profile alice -t"))
-		if len(s1.messages) != 1 || !strings.Contains(s1.messages[0], "Skill Test Results: alice") {
-			t.Fatalf("first command failed: %v", s1.messages)
+		r1 := &fakeInteractionResponder{}
+		b.handleInteraction(context.Background(), r1, makeSlashInteraction("user-1", "profile",
+			strOpt("username", "alice"), boolOpt("truncate", true)))
+		if len(r1.edits) != 1 || !strings.Contains(r1.lastContent(), "Skill Test Results: alice") {
+			t.Fatalf("first command failed: %+v", r1.edits)
 		}
 
-		// Same user within cooldown is blocked.
-		s2 := &fakeSender{}
-		b.handleMessage(s2, "bot-id", makeMessage("user-1", "!profile alice -t"))
-		if len(s2.messages) != 1 || !strings.Contains(s2.messages[0], "Please wait") {
-			t.Errorf("rapid repeat = %v, want cooldown reply", s2.messages)
+		// Same user within cooldown is blocked ephemerally before deferring.
+		r2 := &fakeInteractionResponder{}
+		b.handleInteraction(context.Background(), r2, makeSlashInteraction("user-1", "profile",
+			strOpt("username", "alice"), boolOpt("truncate", true)))
+		if len(r2.responses) != 1 || r2.responses[0].Data.Flags != discordgo.MessageFlagsEphemeral ||
+			len(r2.edits) != 0 || !strings.Contains(r2.lastContent(), "Please wait") {
+			t.Errorf("rapid repeat = %+v, want ephemeral cooldown reply", r2.responses)
 		}
 
 		// Different user succeeds immediately.
-		s3 := &fakeSender{}
-		b.handleMessage(s3, "bot-id", makeMessage("user-2", "!profile alice -t"))
-		if len(s3.messages) != 1 || !strings.Contains(s3.messages[0], "Skill Test Results: alice") {
-			t.Errorf("other user failed: %v", s3.messages)
+		r3 := &fakeInteractionResponder{}
+		b.handleInteraction(context.Background(), r3, makeSlashInteraction("user-2", "profile",
+			strOpt("username", "alice"), boolOpt("truncate", true)))
+		if len(r3.edits) != 1 || !strings.Contains(r3.lastContent(), "Skill Test Results: alice") {
+			t.Errorf("other user failed: %+v", r3.edits)
 		}
 
 		// Same user succeeds after cooldown elapses.
 		nowMu.Lock()
 		now = now.Add(3 * time.Second)
 		nowMu.Unlock()
-		s4 := &fakeSender{}
-		b.handleMessage(s4, "bot-id", makeMessage("user-1", "!profile alice -t"))
-		if len(s4.messages) != 1 || !strings.Contains(s4.messages[0], "Skill Test Results: alice") {
-			t.Errorf("post-cooldown command failed: %v", s4.messages)
+		r4 := &fakeInteractionResponder{}
+		b.handleInteraction(context.Background(), r4, makeSlashInteraction("user-1", "profile",
+			strOpt("username", "alice"), boolOpt("truncate", true)))
+		if len(r4.edits) != 1 || !strings.Contains(r4.lastContent(), "Skill Test Results: alice") {
+			t.Errorf("post-cooldown command failed: %+v", r4.edits)
 		}
 	})
 }
@@ -148,18 +158,20 @@ func TestLimits_GlobalHourlyFollowCap(t *testing.T) {
 
 	// First two new users succeed.
 	for _, u := range []string{"u1", "u2"} {
-		s := &fakeSender{}
-		b.handleMessage(s, "bot-id", makeMessage("user-1", "!profile "+u+" -t"))
-		if !strings.Contains(strings.Join(s.messages, "\n"), "Skill Test Results: "+u) {
-			t.Fatalf("expected %s to succeed, got %v", u, s.messages)
+		r := &fakeInteractionResponder{}
+		b.handleInteraction(context.Background(), r, makeSlashInteraction("user-1", "profile",
+			strOpt("username", u), boolOpt("truncate", true)))
+		if !strings.Contains(r.lastContent(), "Skill Test Results: "+u) {
+			t.Fatalf("expected %s to succeed, got %q", u, r.lastContent())
 		}
 	}
 
 	// Third new user within the hour hits the cap.
-	s3 := &fakeSender{}
-	b.handleMessage(s3, "bot-id", makeMessage("user-1", "!profile u3 -t"))
-	if len(s3.messages) != 1 || !strings.Contains(s3.messages[0], "Hourly limit") {
-		t.Errorf("third follow = %v, want hourly limit message", s3.messages)
+	r3 := &fakeInteractionResponder{}
+	b.handleInteraction(context.Background(), r3, makeSlashInteraction("user-1", "profile",
+		strOpt("username", "u3"), boolOpt("truncate", true)))
+	if len(r3.edits) != 1 || !strings.Contains(r3.lastContent(), "Hourly limit") {
+		t.Errorf("third follow = %+v, want hourly limit message", r3.edits)
 	}
 	if friendPosts.Load() != 2 {
 		t.Errorf("friend POST count = %d, want 2", friendPosts.Load())
@@ -169,10 +181,11 @@ func TestLimits_GlobalHourlyFollowCap(t *testing.T) {
 	nowMu.Lock()
 	now = now.Add(time.Hour + time.Second)
 	nowMu.Unlock()
-	s4 := &fakeSender{}
-	b.handleMessage(s4, "bot-id", makeMessage("user-1", "!profile u3 -t"))
-	if !strings.Contains(strings.Join(s4.messages, "\n"), "Skill Test Results: u3") {
-		t.Errorf("post-window follow failed: %v", s4.messages)
+	r4 := &fakeInteractionResponder{}
+	b.handleInteraction(context.Background(), r4, makeSlashInteraction("user-1", "profile",
+		strOpt("username", "u3"), boolOpt("truncate", true)))
+	if !strings.Contains(r4.lastContent(), "Skill Test Results: u3") {
+		t.Errorf("post-window follow failed: %q", r4.lastContent())
 	}
 	if friendPosts.Load() != 3 {
 		t.Errorf("friend POST count = %d, want 3", friendPosts.Load())
@@ -378,14 +391,14 @@ func TestSingleFlight_LeaderboardsAndFriends(t *testing.T) {
 			wg.Add(2)
 			go func() {
 				defer wg.Done()
-				if _, err := b.ensureUserFriended(context.Background(), makeMessage("u1", "!profile frank"), &fakeSender{}, "frank"); err != nil {
+				if _, err := b.ensureFriendCached(context.Background(), "frank"); err != nil {
 					t.Errorf("caller 1 failed: %v", err)
 				}
 			}()
 			<-started
 			go func() {
 				defer wg.Done()
-				if _, err := b.ensureUserFriended(context.Background(), makeMessage("u2", "!profile frank"), &fakeSender{}, "frank"); err != nil {
+				if _, err := b.ensureFriendCached(context.Background(), "frank"); err != nil {
 					t.Errorf("caller 2 failed: %v", err)
 				}
 			}()

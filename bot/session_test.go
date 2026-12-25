@@ -350,8 +350,7 @@ func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
 			}
 		}), true)
 
-		sender := &fakeSender{}
-		wasCached, err := b.ensureUserFriended(context.Background(), makeMessage("user-1", "!profile alice"), sender, "alice")
+		wasCached, err := b.ensureFriendCached(context.Background(), "alice")
 		if err != nil || wasCached {
 			t.Fatalf("ensureUserFriended() = (%v, %v), want (false, nil)", wasCached, err)
 		}
