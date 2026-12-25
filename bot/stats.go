@@ -6,7 +6,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -109,25 +108,17 @@ func sendFlagError(session discordSender, channelID, usage string, err error) {
 	}
 }
 
-func buildUserRegex(username string) (*regexp.Regexp, error) {
-	regexUser := encodedUser(username)
-	pattern := fmt.Sprintf(`"%s",\s*(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)`, regexUser)
-	return regexp.Compile(pattern)
-}
-
 func formatProfileStats(username string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData, error) {
 	const profileStatsBorder = "===================================================="
 
 	var results strings.Builder
-	results.WriteString(fmt.Sprintf("```diff\n%s\nSkill Test Results: %s\n%s\n", profileStatsBorder, username, profileStatsBorder))
+	results.Grow(1536 + len(username))
+	fmt.Fprintf(&results, "```diff\n%s\nSkill Test Results: %s\n%s\n", profileStatsBorder, username, profileStatsBorder)
 
 	var userData fullData
 	userData.hardestLevelPassed = "N/A"
 
-	regexForUser, err := buildUserRegex(username)
-	if err != nil {
-		return "", fullData{}, fmt.Errorf("compiling user regex for %q: %w", username, err)
-	}
+	userNeedle := userStatNeedle(username)
 
 	// fetch stats per level
 	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
@@ -138,7 +129,7 @@ func formatProfileStats(username string, popToCachedLeaderboardText map[int]stri
 		leaderboardText := popToCachedLeaderboardText[popLevel]
 
 		// populate Statistic struct for current user and level
-		found := populateStatistic(&userData.userStats[popLevel], regexForUser, leaderboardText)
+		found := populateStatistic(&userData.userStats[popLevel], userNeedle, leaderboardText)
 		currentStatistic := userData.userStats[popLevel]
 
 		// update statistics and strings
@@ -161,7 +152,7 @@ func formatProfileStats(username string, popToCachedLeaderboardText map[int]stri
 
 		// new result line for each level
 		if !truncateResults {
-			results.WriteString(fmt.Sprintf("%-5s\t%-7s\t%-11s\t %16s\n", level+":", currentStatistic.Correct, currentStatistic.Time, currentStatistic.Top100))
+			fmt.Fprintf(&results, "%-5s\t%-7s\t%-11s\t %16s\n", level+":", currentStatistic.Correct, currentStatistic.Time, currentStatistic.Top100)
 		}
 	}
 
@@ -171,8 +162,8 @@ func formatProfileStats(username string, popToCachedLeaderboardText map[int]stri
 		results.WriteString("\n")
 	}
 
-	results.WriteString(fmt.Sprintf("Highest Level Passed: %s\nPerfect Scores: %s\nLeaderboard Placements: %s\n%s\n```",
-		userData.hardestLevelPassed, strconv.Itoa(userData.perfectScores), strconv.Itoa(userData.placements), profileStatsBorder))
+	fmt.Fprintf(&results, "Highest Level Passed: %s\nPerfect Scores: %d\nLeaderboard Placements: %d\n%s\n```",
+		userData.hardestLevelPassed, userData.perfectScores, userData.placements, profileStatsBorder)
 
 	return results.String(), userData, nil
 }
@@ -181,7 +172,8 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 	const compareBorder = "========================================================="
 
 	var compareResults strings.Builder
-	compareResults.WriteString(fmt.Sprintf("```diff\n%s\nSkill Test Comparison: %s vs %s\n%s\n", compareBorder, username1, username2, compareBorder))
+	compareResults.Grow(2048 + len(username1) + len(username2))
+	fmt.Fprintf(&compareResults, "```diff\n%s\nSkill Test Comparison: %s vs %s\n%s\n", compareBorder, username1, username2, compareBorder)
 
 	var user1Data fullData
 	user1Data.hardestLevelPassed = "N/A"
@@ -191,22 +183,15 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 
 	var wins, losses, ties, nocontest int
 
-	regexForUser1, err := buildUserRegex(username1)
-	if err != nil {
-		return "", fullData{}, fullData{}, fmt.Errorf("compiling user regex for %q: %w", username1, err)
-	}
-	regexForUser2, err := buildUserRegex(username2)
-	if err != nil {
-		return "", fullData{}, fullData{}, fmt.Errorf("compiling user regex for %q: %w", username2, err)
-	}
+	user1Needle, user2Needle := userStatNeedle(username1), userStatNeedle(username2)
 
 	// fetch stats per level
 	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
 		level := popToLevel(popLevel)
 		leaderboardText := popToCachedLeaderboardText[popLevel]
 
-		firstUserFound := populateStatistic(&user1Data.userStats[popLevel], regexForUser1, leaderboardText)
-		secondUserFound := populateStatistic(&user2Data.userStats[popLevel], regexForUser2, leaderboardText)
+		firstUserFound := populateStatistic(&user1Data.userStats[popLevel], user1Needle, leaderboardText)
+		secondUserFound := populateStatistic(&user2Data.userStats[popLevel], user2Needle, leaderboardText)
 
 		currentUser1Statistic := user1Data.userStats[popLevel]
 		currentUser2Statistic := user2Data.userStats[popLevel]
@@ -268,9 +253,9 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 		}
 
 		if !truncateResults {
-			compareResults.WriteString(fmt.Sprintf("%-4s%-5s%-7s%-4s%-11s| %-7s%-4s%-13s\n",
+			fmt.Fprintf(&compareResults, "%-4s%-5s%-7s%-4s%-11s| %-7s%-4s%-13s\n",
 				currentLevelComparison, level+":", currentUser1Statistic.Correct, currentUser1Statistic.Time,
-				leaderboardUser1, currentUser2Statistic.Correct, currentUser2Statistic.Time, leaderboardUser2))
+				leaderboardUser1, currentUser2Statistic.Correct, currentUser2Statistic.Time, leaderboardUser2)
 		}
 	}
 
@@ -280,13 +265,12 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 	}
 
 	// construct footer for tracked stats, add dividing column, maintain alignment
-	compareResults.WriteString(fmt.Sprintf("%-31s| Highest Level Passed: %s\n", "Highest Level Passed: "+user1Data.hardestLevelPassed, user2Data.hardestLevelPassed))
-	compareResults.WriteString(fmt.Sprintf("%-31s| Perfect Scores: %s\n", "Perfect Scores: "+strconv.Itoa(user1Data.perfectScores), strconv.Itoa(user2Data.perfectScores)))
-	compareResults.WriteString(fmt.Sprintf("%-31s| Global Leaderboards: %s\n", "Global Leaderboards: "+strconv.Itoa(user1Data.placements), strconv.Itoa(user2Data.placements)))
+	fmt.Fprintf(&compareResults, "%-31s| Highest Level Passed: %s\n", "Highest Level Passed: "+user1Data.hardestLevelPassed, user2Data.hardestLevelPassed)
+	fmt.Fprintf(&compareResults, "%-31s| Perfect Scores: %d\n", "Perfect Scores: "+strconv.Itoa(user1Data.perfectScores), user2Data.perfectScores)
+	fmt.Fprintf(&compareResults, "%-31s| Global Leaderboards: %d\n", "Global Leaderboards: "+strconv.Itoa(user1Data.placements), user2Data.placements)
 
 	// add comparison stats
-	compareResults.WriteString(fmt.Sprintf("%s\n+ Wins: %s\n- Losses: %s\n! Ties: %s\n*** No Contest: %s\n```",
-		compareBorder, strconv.Itoa(wins), strconv.Itoa(losses), strconv.Itoa(ties), strconv.Itoa(nocontest)))
+	fmt.Fprintf(&compareResults, "%s\n+ Wins: %d\n- Losses: %d\n! Ties: %d\n*** No Contest: %d\n```", compareBorder, wins, losses, ties, nocontest)
 
 	return compareResults.String(), user1Data, user2Data, nil
 }
@@ -592,48 +576,75 @@ func (b *Bot) validProfile(message *discordgo.MessageCreate, session discordSend
 	return true, userID
 }
 
+var popLevelLabels = [numSkillTestLevels]string{"15K", "14K", "13K", "12K", "11K", "10K", "9K", "8K", "7K", "6K", "5K", "4K", "3K", "2K", "1K", "1D", "2D", "3D", "4D", "5D", "6D", "7D"}
+
 func popToLevel(popLevel int) string {
+	if popLevel >= 1 && popLevel <= len(popLevelLabels) {
+		return popLevelLabels[popLevel-1]
+	}
 	if popLevel <= 15 {
 		return strconv.Itoa(16-popLevel) + "K"
 	}
 	return strconv.Itoa(popLevel-15) + "D"
 }
 
-func populateStatistic(statistic *Statistic, regexForUser *regexp.Regexp, text string) bool {
-	// finds user data for current level from input text
-	match := regexForUser.FindStringSubmatch(text)
-
-	// checks if user's name only appears on the friends tab
-	matches := regexForUser.FindAllString(text, -1)
-
-	// if user's name appears more than once, user is on the leaderboard for this level
-	if len(matches) > 1 {
-		statistic.Leaderboard = true
-	}
-
-	if match != nil {
-		// if user is found, populate Statistic with base stats
-		statistic.Correct = strings.Trim(match[6], ",")
-		statistic.Time = strings.Trim(match[8], ",")
+func populateStatistic(statistic *Statistic, needle, text string) bool {
+	if tok6, tok8, firstMatchEnd, ok := scanUserStatMatch(text, needle); ok {
+		statistic.Correct = strings.Trim(tok6, ",")
+		statistic.Time = strings.Trim(tok8, ",")
+		// A second match means the user appears on both the global leaderboard and the friends tab.
+		_, _, _, statistic.Leaderboard = scanUserStatMatch(text[firstMatchEnd:], needle)
 		return true
 	}
 
 	// no results found for current level, update results line
 	statistic.Correct = "N/A"
 	statistic.Time = "N/A"
+	statistic.Leaderboard = false
 	return false
 }
 
-func encodedUser(username string) string {
+func isRE2Space(ch byte) bool {
+	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r'
+}
+
+// scanUserStatMatch finds needle and eight Go RE2 (\s) whitespace-separated
+// tokens. Partial matches return immediately because any later needle starts on
+// a strict suffix of the same tail and cannot contain more tokens.
+func scanUserStatMatch(text, needle string) (tok6, tok8 string, end int, ok bool) {
+	idx := strings.Index(text, needle)
+	if idx < 0 {
+		return "", "", 0, false
+	}
+	var tokens [8]string
+	pos := idx + len(needle)
+	for tokenIdx := range tokens {
+		for pos < len(text) && isRE2Space(text[pos]) {
+			pos++
+		}
+		start := pos
+		for pos < len(text) && !isRE2Space(text[pos]) {
+			pos++
+		}
+		if pos == start {
+			return "", "", 0, false
+		}
+		tokens[tokenIdx] = text[start:pos]
+	}
+	return tokens[5], tokens[7], pos, true
+}
+
+func userStatNeedle(username string) string {
 	var encoded strings.Builder
+	encoded.Grow(len(username) + 3)
+	encoded.WriteByte('"')
 	for _, character := range username {
 		if character > 127 {
-			// double escape unicode conversion if outside of ASCII range
-			fmt.Fprintf(&encoded, "\\\\u%04x", character)
+			fmt.Fprintf(&encoded, `\u%04x`, character)
 		} else {
-			// escape regex metacharacters for ASCII characters
-			encoded.WriteString(regexp.QuoteMeta(string(character)))
+			encoded.WriteByte(byte(character))
 		}
 	}
+	encoded.WriteString(`",`)
 	return encoded.String()
 }
