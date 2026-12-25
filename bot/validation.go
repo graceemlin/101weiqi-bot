@@ -3,7 +3,6 @@ package bot
 import (
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"strings"
 	"unicode"
@@ -51,18 +50,6 @@ func truncateDiscordMessage(content string, maxRunes int) string {
 		candidate = take(fenceSuffix)
 	}
 	return candidate
-}
-
-func sendChannelMessage(session discordSender, channelID, content string) error {
-	capped := truncateDiscordMessage(content, maxDiscordMessageRunes)
-	_, err := session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
-		Content:         capped,
-		AllowedMentions: noMentions(),
-	})
-	if err != nil {
-		log.Printf("Error sending Discord message: %v", err)
-	}
-	return err
 }
 
 func validateUsername(username string) error {

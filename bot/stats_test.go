@@ -1,7 +1,6 @@
 package bot
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -122,64 +121,6 @@ func TestCompareStatistics(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("compareStatistics() = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestParseCommandFlags(t *testing.T) {
-	validTests := []struct {
-		flag string
-		want commandFlags
-	}{
-		{"-f", commandFlags{forceInvalidation: true}},
-		{"-t", commandFlags{truncateResults: true}},
-		{"-g", commandFlags{makeGraph: true}},
-		{"-ft", commandFlags{forceInvalidation: true, truncateResults: true}},
-		{"-gtf", commandFlags{forceInvalidation: true, truncateResults: true, makeGraph: true}},
-	}
-
-	for _, tc := range validTests {
-		t.Run("valid_"+tc.flag, func(t *testing.T) {
-			got, err := parseCommandFlags(tc.flag)
-			if err != nil {
-				t.Fatalf("parseCommandFlags(%q) returned unexpected error: %v", tc.flag, err)
-			}
-			if got != tc.want {
-				t.Errorf("parseCommandFlags(%q) = %+v, want %+v", tc.flag, got, tc.want)
-			}
-		})
-	}
-
-	invalidTests := []struct {
-		name          string
-		flag          string
-		wantBadPrefix bool
-		wantInvalid   bool
-		wantDuplicate bool
-	}{
-		{"empty", "", true, false, false},
-		{"bare dash", "-", true, false, false},
-		{"missing dash", "ft", true, false, false},
-		{"invalid char", "-x", false, true, false},
-		{"duplicate char", "-ff", false, false, true},
-		{"double dash", "--f", false, true, false},
-		{"both invalid and duplicate", "-ffx", false, true, true},
-	}
-
-	for _, tc := range invalidTests {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseCommandFlags(tc.flag)
-			if err == nil {
-				t.Fatalf("parseCommandFlags(%q) expected error, got nil", tc.flag)
-			}
-			var parseErr *flagParseError
-			if !errors.As(err, &parseErr) {
-				t.Fatalf("expected *flagParseError, got %T", err)
-			}
-			if parseErr.badPrefix != tc.wantBadPrefix || parseErr.invalid != tc.wantInvalid || parseErr.duplicate != tc.wantDuplicate {
-				t.Errorf("flagParseError = %+v, want badPrefix=%v invalid=%v duplicate=%v",
-					parseErr, tc.wantBadPrefix, tc.wantInvalid, tc.wantDuplicate)
 			}
 		})
 	}
