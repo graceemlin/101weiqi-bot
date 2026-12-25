@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -654,6 +656,8 @@ func TestConcurrentLeaderboardRetrieval_DeterministicErrorOrder(t *testing.T) {
 		{name: "partial cache multi-level failure", cached: true, prepopulateHit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var entered sync.WaitGroup
+			entered.Add(3)
 			lvl19Done := make(chan struct{})
 			lvl9Done := make(chan struct{})
 			var once19, once9 sync.Once
@@ -666,9 +670,12 @@ func TestConcurrentLeaderboardRetrieval_DeterministicErrorOrder(t *testing.T) {
 						return nil, fmt.Errorf("invalid path %q", req.URL.Path)
 					}
 
-					// Complete failing levels in reverse order: 19, then 9, then 2.
+					// Start all three failing requests before level 19 triggers cancel,
+					// then complete them in reverse order: 19, then 9, then 2.
 					switch lvl {
 					case 19:
+						entered.Done()
+						entered.Wait()
 						once19.Do(func() { close(lvl19Done) })
 						return &http.Response{
 							StatusCode: http.StatusNotFound,
@@ -677,6 +684,8 @@ func TestConcurrentLeaderboardRetrieval_DeterministicErrorOrder(t *testing.T) {
 							Header:     make(http.Header),
 						}, nil
 					case 9:
+						entered.Done()
+						entered.Wait()
 						<-lvl19Done
 						once9.Do(func() { close(lvl9Done) })
 						return &http.Response{
@@ -686,6 +695,8 @@ func TestConcurrentLeaderboardRetrieval_DeterministicErrorOrder(t *testing.T) {
 							Header:     make(http.Header),
 						}, nil
 					case 2:
+						entered.Done()
+						entered.Wait()
 						<-lvl9Done
 						return &http.Response{
 							StatusCode: http.StatusNotFound,
@@ -750,6 +761,461 @@ func TestConcurrentLeaderboardRetrieval_DeterministicErrorOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+type errOnReadCloser struct {
+	read   func([]byte) (int, error)
+	closed atomic.Int32
+}
+
+func (r *errOnReadCloser) Read(p []byte) (int, error) {
+	return r.read(p)
+}
+
+func (r *errOnReadCloser) Close() error {
+	r.closed.Add(1)
+	return nil
+}
+
+func TestConcurrentLeaderboardRetrieval_FailFastCancelsSiblings(t *testing.T) {
+	t.Run("cancels slow and retrying siblings without context cancel noise", func(t *testing.T) {
+		slowStarted := make(chan struct{})
+		retryStarted := make(chan struct{})
+		var onceSlow, onceRetry sync.Once
+		var slowCanceled atomic.Bool
+		var retryAttempts atomic.Int32
+		var opened, closed atomic.Int32
+
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				trimmed := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/guan/pop/"), "/")
+				lvl, err := strconv.Atoi(trimmed)
+				if err != nil {
+					return nil, fmt.Errorf("invalid path %q", req.URL.Path)
+				}
+
+				switch lvl {
+				case 1:
+					onceSlow.Do(func() { close(slowStarted) })
+					<-req.Context().Done()
+					slowCanceled.Store(true)
+					// Return a non-wrapping cancel error to verify normalization.
+					return nil, errors.New("net/http: request canceled")
+				case 2:
+					retryAttempts.Add(1)
+					onceRetry.Do(func() { close(retryStarted) })
+					opened.Add(1)
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Status:     "503 Service Unavailable",
+						Body: &trackingBody{
+							reader: strings.NewReader("unavailable"),
+							onDone: func() { closed.Add(1) },
+						},
+						Header: make(http.Header),
+					}, nil
+				case 3:
+					<-slowStarted
+					<-retryStarted
+					opened.Add(1)
+					return &http.Response{
+						StatusCode: http.StatusNotFound,
+						Status:     "404 Not Found",
+						Body: &trackingBody{
+							reader: strings.NewReader("missing 3"),
+							onDone: func() { closed.Add(1) },
+						},
+						Header: make(http.Header),
+					}, nil
+				case 4:
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				default:
+					opened.Add(1)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Status:     "200 OK",
+						Body: &trackingBody{
+							reader: strings.NewReader(fmt.Sprintf("ok-%d", lvl)),
+							onDone: func() { closed.Add(1) },
+						},
+						Header: make(http.Header),
+					}, nil
+				}
+			}),
+		}
+
+		// Use default context-aware timer sleep with a long retry delay.
+		b, err := New(Config{
+			CacheDir:       t.TempDir(),
+			LeaderboardURL: "http://example.test/guan/pop/",
+			HTTPClient:     httpClient,
+			RetryBaseDelay: 5 * time.Second,
+			RetryMaxDelay:  5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+
+		start := time.Now()
+		leaderboards, err := b.concurrentLeaderboardRetrieval(false)
+		elapsed := time.Since(start)
+
+		if elapsed >= 2*time.Second {
+			t.Errorf("retrieval took %v, want prompt cancel well under 5s backoff", elapsed)
+		}
+		if err == nil {
+			t.Fatalf("expected error from failing level 3, got nil")
+		}
+		if leaderboards != nil {
+			t.Errorf("leaderboards = %v, want nil on error", leaderboards)
+		}
+		if !slowCanceled.Load() {
+			t.Errorf("slow sibling request context was not canceled")
+		}
+		if got := retryAttempts.Load(); got != 1 {
+			t.Errorf("retrying sibling attempts = %d, want 1", got)
+		}
+		if closed.Load() != opened.Load() {
+			t.Errorf("leaked response bodies: closed=%d, opened=%d", closed.Load(), opened.Load())
+		}
+		if !strings.Contains(err.Error(), "pop level 3:") || !strings.Contains(err.Error(), "404") {
+			t.Errorf("error %q should report root level 3 404 failure", err.Error())
+		}
+		if errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled") {
+			t.Errorf("error %q should not include sibling context.Canceled noise", err.Error())
+		}
+		var joined interface{ Unwrap() []error }
+		if !errors.As(err, &joined) {
+			t.Fatalf("error %T does not support multi-unwrap", err)
+		}
+		if unwrapped := joined.Unwrap(); len(unwrapped) != 1 {
+			t.Errorf("unwrapped errors = %d (%v), want 1 root error", len(unwrapped), unwrapped)
+		}
+	})
+
+	t.Run("all-canceled custom transport surfaces context.Canceled", func(t *testing.T) {
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return nil, context.Canceled
+			}),
+		}
+
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+
+		leaderboards, err := b.concurrentLeaderboardRetrieval(false)
+		if err == nil {
+			t.Fatalf("expected context.Canceled error, got nil")
+		}
+		if leaderboards != nil {
+			t.Errorf("leaderboards = %v, want nil on error", leaderboards)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("errors.Is(%v, context.Canceled) = false, want true", err)
+		}
+		if !strings.Contains(err.Error(), "pop level ") {
+			t.Errorf("error %q should identify failing pop level", err.Error())
+		}
+	})
+
+	t.Run("single custom transport context.Canceled is not dropped when siblings succeed", func(t *testing.T) {
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/guan/pop/5/" {
+					return nil, context.Canceled
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Body:       io.NopCloser(strings.NewReader("ok")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+
+		leaderboards, err := b.concurrentLeaderboardRetrieval(false)
+		if err == nil {
+			t.Fatalf("expected context.Canceled error, got nil")
+		}
+		if leaderboards != nil {
+			t.Errorf("leaderboards = %v, want nil on error", leaderboards)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("errors.Is(%v, context.Canceled) = false, want true", err)
+		}
+		if !strings.Contains(err.Error(), "pop level 5:") {
+			t.Errorf("error %q should identify failing pop level 5", err.Error())
+		}
+	})
+}
+
+func TestFetchLeaderboardContext_Cancellation(t *testing.T) {
+	t.Run("cancels during default timer backoff without waiting full delay", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts atomic.Int32
+
+			httpClient := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					attempts.Add(1)
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Status:     "503 Service Unavailable",
+						Body:       io.NopCloser(strings.NewReader("unavailable")),
+						Header:     make(http.Header),
+					}, nil
+				}),
+			}
+
+			b, err := New(Config{
+				CacheDir:       t.TempDir(),
+				LeaderboardURL: "http://example.test/guan/pop/",
+				HTTPClient:     httpClient,
+				RetryBaseDelay: 10 * time.Second,
+				RetryMaxDelay:  10 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("New(): %v", err)
+			}
+			if b.sleep != nil {
+				t.Fatalf("New() set b.sleep != nil, want nil for default timer sleep")
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, fetchErr := b.fetchLeaderboardContext(ctx, false, 1)
+				errCh <- fetchErr
+			}()
+
+			// Wait deterministically until fetchLeaderboardContext blocks on sleepContext's timer.
+			synctest.Wait()
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("attempts before cancel = %d, want 1", got)
+			}
+
+			start := time.Now()
+			cancel()
+			synctest.Wait()
+
+			err = <-errCh
+			if elapsed := time.Since(start); elapsed != 0 {
+				t.Errorf("fetch took %v virtual time after cancel, want 0", elapsed)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+			if got := attempts.Load(); got != 1 {
+				t.Errorf("attempts = %d, want 1", got)
+			}
+		})
+	})
+
+	t.Run("retries after default timer backoff expires normally", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts atomic.Int32
+
+			httpClient := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					if attempts.Add(1) == 1 {
+						return &http.Response{
+							StatusCode: http.StatusServiceUnavailable,
+							Status:     "503 Service Unavailable",
+							Body:       io.NopCloser(strings.NewReader("unavailable")),
+							Header:     make(http.Header),
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Status:     "200 OK",
+						Body:       io.NopCloser(strings.NewReader("ok-after-timer")),
+						Header:     make(http.Header),
+					}, nil
+				}),
+			}
+
+			b, err := New(Config{
+				CacheDir:       t.TempDir(),
+				LeaderboardURL: "http://example.test/guan/pop/",
+				HTTPClient:     httpClient,
+				RetryBaseDelay: 5 * time.Second,
+				RetryMaxDelay:  5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("New(): %v", err)
+			}
+			if b.sleep != nil {
+				t.Fatalf("New() set b.sleep != nil, want nil for default timer sleep")
+			}
+
+			start := time.Now()
+			body, err := b.fetchLeaderboardContext(context.Background(), false, 1)
+			if err != nil {
+				t.Fatalf("fetchLeaderboardContext(): %v", err)
+			}
+			if body != "ok-after-timer" {
+				t.Errorf("body = %q, want %q", body, "ok-after-timer")
+			}
+			if got := attempts.Load(); got != 2 {
+				t.Errorf("attempts = %d, want 2", got)
+			}
+			// Equal jitter scales RetryBaseDelay (5s) into [2.5s, 5s].
+			if elapsed := time.Since(start); elapsed < 2500*time.Millisecond || elapsed > 5*time.Second {
+				t.Errorf("elapsed = %v, want within [2.5s, 5s] jittered backoff", elapsed)
+			}
+		})
+	})
+
+	t.Run("pre-canceled context makes zero HTTP requests", func(t *testing.T) {
+		var attempts atomic.Int32
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts.Add(1)
+				return nil, errors.New("should not run")
+			}),
+		}
+
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := b.fetchLeaderboardContext(ctx, false, 1)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+		if got := attempts.Load(); got != 0 {
+			t.Errorf("attempts = %d, want 0", got)
+		}
+	})
+
+	t.Run("invalid URL fails immediately without retrying", func(t *testing.T) {
+		var attempts atomic.Int32
+		var sleepCalls atomic.Int32
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts.Add(1)
+				return nil, errors.New("should not run")
+			}),
+		}
+
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/\x7f/")
+		b.sleep = func(time.Duration) { sleepCalls.Add(1) }
+
+		_, err := b.fetchLeaderboardContext(context.Background(), false, 1)
+		if err == nil {
+			t.Fatalf("expected error for invalid URL, got nil")
+		}
+		if attempts.Load() != 0 || sleepCalls.Load() != 0 {
+			t.Errorf("attempts=%d sleepCalls=%d, want 0 and 0", attempts.Load(), sleepCalls.Load())
+		}
+	})
+
+	t.Run("client.Do error normalizes to context.Canceled and closes body", func(t *testing.T) {
+		var attempts atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		body := &errOnReadCloser{
+			read: func([]byte) (int, error) { return 0, io.EOF },
+		}
+		httpClient := &http.Client{
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				cancel()
+				return errors.New("net/http: request canceled")
+			},
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts.Add(1)
+				header := make(http.Header)
+				header.Set("Location", "http://example.test/other")
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Status:     "302 Found",
+					Request:    req,
+					Body:       body,
+					Header:     header,
+				}, nil
+			}),
+		}
+
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+
+		_, err := b.fetchLeaderboardContext(ctx, false, 1)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+		// http.Client.Do closes once on CheckRedirect failure, and fetchLeaderboardContext
+		// closes again on its defensive error path (ensuring >= 2 closes).
+		if attempts.Load() != 1 || body.closed.Load() < 2 {
+			t.Errorf("attempts=%d closed=%d, want 1 and >= 2", attempts.Load(), body.closed.Load())
+		}
+	})
+
+	t.Run("io.ReadAll error normalizes to context.Canceled when context cancels", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		body := &errOnReadCloser{
+			read: func([]byte) (int, error) {
+				cancel()
+				return 0, errors.New("stream reset")
+			},
+		}
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Body:       body,
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+
+		_, err := b.fetchLeaderboardContext(ctx, false, 1)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+		if body.closed.Load() != 1 {
+			t.Errorf("body close count = %d, want 1", body.closed.Load())
+		}
+	})
+
+	t.Run("custom sleep override stops when context cancels during sleep", func(t *testing.T) {
+		var attempts, sleepCalls atomic.Int32
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		httpClient := &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				attempts.Add(1)
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Status:     "503 Service Unavailable",
+					Body:       io.NopCloser(strings.NewReader("unavailable")),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+
+		b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+		b.sleep = func(time.Duration) {
+			sleepCalls.Add(1)
+			cancel()
+		}
+
+		_, err := b.fetchLeaderboardContext(ctx, false, 1)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+		if attempts.Load() != 1 || sleepCalls.Load() != 1 {
+			t.Errorf("attempts=%d sleepCalls=%d, want 1 and 1", attempts.Load(), sleepCalls.Load())
+		}
+	})
 }
 
 func TestEnsureSession_DeduplicatesConcurrentRelogin(t *testing.T) {
