@@ -60,6 +60,7 @@ var (
 	errProfileNotFound = errors.New("profile not found")
 	errProfileIDAbsent = errors.New("profile userid not found")
 	errInvalidProfile  = errors.New("invalid profile")
+	errFriendAction    = errors.New("friend action failed")
 )
 
 func parseCommandFlags(flag string) (commandFlags, error) {
@@ -277,6 +278,53 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 	return compareResults.String(), user1Data, user2Data, nil
 }
 
+func (b *Bot) addFriendRemote(ctx context.Context, username string) error {
+	if _, isCached := b.getUserIDFromFriendCache(username); isCached {
+		return nil
+	}
+	if !b.hasFollowQuota() {
+		return errFollowLimitReached
+	}
+
+	for attempt := range 2 {
+		epoch := b.sessionEpoch.Load()
+		b.sessionRWMu.RLock()
+		page, profileErr := b.fetchProfilePage(ctx, username)
+		var friendErr error
+		if profileErr == nil && page.userID != "" {
+			if !b.tryReserveFollowQuota() {
+				b.sessionRWMu.RUnlock()
+				return errFollowLimitReached
+			}
+			friendErr = b.friendWithCSRF(ctx, ActionAddFriend, username, page.userID, page)
+		}
+		b.sessionRWMu.RUnlock()
+
+		if attempt == 0 && b.client != nil && b.client.Jar != nil &&
+			(errors.Is(profileErr, errSessionExpired) || errors.Is(friendErr, errSessionExpired)) {
+			if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
+				return fmt.Errorf("%w: %w", errSessionExpired, refreshErr)
+			}
+			continue
+		}
+
+		if profileErr == nil && page.userID == "" {
+			profileErr = errProfileIDAbsent
+		}
+		if profileErr != nil {
+			return fmt.Errorf("%w: %w", errInvalidProfile, profileErr)
+		}
+		if friendErr != nil {
+			return fmt.Errorf("%w: %w", errFriendAction, friendErr)
+		}
+		if err := b.addToFriendCache(username, page.userID); err != nil {
+			log.Printf("Warning: failed to save friend cache for %s: %v", username, err)
+		}
+		return nil
+	}
+	return errSessionExpired
+}
+
 // ensureUserFriended adds username to the friends list and cache if absent.
 // It returns true when already cached, or errInvalidProfile if validation fails.
 func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username string) (bool, error) {
@@ -289,44 +337,25 @@ func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.Message
 		return false, errInvalidProfile
 	}
 
-	for attempt := range 2 {
-		epoch := b.sessionEpoch.Load()
-		b.sessionRWMu.RLock()
-		page, profileErr := b.fetchProfilePage(ctx, username)
-		var friendErr error
-		if profileErr == nil && page.userID != "" {
-			friendErr = b.friendWithCSRF(ctx, ActionAddFriend, username, page.userID, page)
-		}
-		b.sessionRWMu.RUnlock()
-
-		if attempt == 0 && b.client != nil && b.client.Jar != nil &&
-			(errors.Is(profileErr, errSessionExpired) || errors.Is(friendErr, errSessionExpired)) {
-			if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
-				log.Printf("Error refreshing 101weiqi session while adding %s: %v", username, refreshErr)
-				session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
-				return false, refreshErr
-			}
-			continue
-		}
-
-		if profileErr == nil && page.userID == "" {
-			profileErr = errProfileIDAbsent
-		}
-		if profileErr != nil {
-			b.reportProfileError(message, session, username, profileErr)
-			return false, fmt.Errorf("%w: %w", errInvalidProfile, profileErr)
-		}
-		if friendErr != nil {
-			log.Printf("Error friending user %s: %v", username, friendErr)
-			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
-			return false, friendErr
-		}
-		if err := b.addToFriendCache(username, page.userID); err != nil {
-			log.Printf("Warning: failed to save friend cache for %s: %v", username, err)
-		}
+	err := b.addFriendRemote(ctx, username)
+	if err == nil {
 		return false, nil
 	}
-	return false, errSessionExpired
+
+	switch {
+	case errors.Is(err, errFollowLimitReached):
+		log.Printf("Follow quota reached while adding %s: %v", username, err)
+		session.ChannelMessageSend(message.ChannelID, "Hourly limit for adding new 101weiqi users reached. Please try again later.")
+	case errors.Is(err, errSessionExpired):
+		log.Printf("Error refreshing 101weiqi session while adding %s: %v", username, err)
+		session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
+	case errors.Is(err, errInvalidProfile):
+		b.reportProfileError(message, session, username, err)
+	default:
+		log.Printf("Error friending user %s: %v", username, err)
+		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
+	}
+	return false, err
 }
 
 func (b *Bot) getProfileStats(ctx context.Context, message *discordgo.MessageCreate, session discordSender) {

@@ -40,6 +40,9 @@ const (
 	defaultRetryMaxDelay         = 2 * time.Second
 	defaultLoginFailureBaseDelay = 1 * time.Minute
 	defaultLoginFailureMaxDelay  = 5 * time.Minute
+	defaultMaxConcurrentCommands = 8
+	defaultCommandCooldown       = 3 * time.Second
+	defaultMaxFollowsPerHour     = 60
 )
 
 // Config holds configuration for a 101weiqi Discord bot instance.
@@ -100,6 +103,15 @@ type Config struct {
 	// CommandTimeout caps total execution time for a single Discord command.
 	// Zero uses the default (60s).
 	CommandTimeout time.Duration
+	// MaxConcurrentCommands caps active profile and compare commands.
+	// Zero uses the default (8).
+	MaxConcurrentCommands int
+	// CommandCooldown sets the minimum interval between commands from one Discord user.
+	// Zero disables per-user cooldown; DefaultConfig sets 3s.
+	CommandCooldown time.Duration
+	// MaxFollowsPerHour caps new 101weiqi friend additions per rolling hour.
+	// Zero uses the default (60).
+	MaxFollowsPerHour int
 	// HTTPClient optionally overrides the HTTP client (primarily for testing).
 	// A non-nil Jar is required for authenticated sessions (Init and command handling).
 	HTTPClient *http.Client
@@ -125,6 +137,9 @@ func DefaultConfig() Config {
 		LoginFailureMaxDelay:  defaultLoginFailureMaxDelay,
 		HTTPTimeout:           defaultHTTPTimeout,
 		CommandTimeout:        defaultCommandTimeout,
+		MaxConcurrentCommands: defaultMaxConcurrentCommands,
+		CommandCooldown:       defaultCommandCooldown,
+		MaxFollowsPerHour:     defaultMaxFollowsPerHour,
 	}
 }
 
@@ -134,6 +149,15 @@ func (c Config) withDefaults() (Config, error) {
 	}
 	if c.CommandTimeout < 0 {
 		return Config{}, fmt.Errorf("CommandTimeout must be non-negative, got %v", c.CommandTimeout)
+	}
+	if c.MaxConcurrentCommands < 0 {
+		return Config{}, fmt.Errorf("MaxConcurrentCommands must be non-negative, got %d", c.MaxConcurrentCommands)
+	}
+	if c.CommandCooldown < 0 {
+		return Config{}, fmt.Errorf("CommandCooldown must be non-negative, got %v", c.CommandCooldown)
+	}
+	if c.MaxFollowsPerHour < 0 {
+		return Config{}, fmt.Errorf("MaxFollowsPerHour must be non-negative, got %d", c.MaxFollowsPerHour)
 	}
 	if c.RetryBaseDelay < 0 {
 		return Config{}, fmt.Errorf("RetryBaseDelay must be non-negative, got %v", c.RetryBaseDelay)
@@ -171,6 +195,12 @@ func (c Config) withDefaults() (Config, error) {
 	}
 	if c.CommandTimeout == 0 {
 		c.CommandTimeout = defaultCommandTimeout
+	}
+	if c.MaxConcurrentCommands == 0 {
+		c.MaxConcurrentCommands = defaultMaxConcurrentCommands
+	}
+	if c.MaxFollowsPerHour == 0 {
+		c.MaxFollowsPerHour = defaultMaxFollowsPerHour
 	}
 	if c.RetryMaxDelay == 0 {
 		c.RetryMaxDelay = defaultRetryMaxDelay
@@ -244,6 +274,11 @@ type Bot struct {
 
 	graphMu sync.Mutex
 
+	cmdSem           chan struct{}
+	limitMu          sync.Mutex
+	userLastCommand  map[string]time.Time
+	followTimestamps []time.Time
+
 	handlerMu      sync.Mutex
 	handlerStopped bool
 	runCtx         context.Context
@@ -295,6 +330,8 @@ func New(cfg Config) (*Bot, error) {
 		client:          httpClient,
 		cachedFriends:   make(map[string]string),
 		skillTestCaches: make(map[int]string),
+		cmdSem:          make(chan struct{}, resolved.MaxConcurrentCommands),
+		userLastCommand: make(map[string]time.Time),
 		now:             time.Now,
 		randFloat64:     rand.Float64,
 	}, nil
@@ -609,6 +646,21 @@ func (b *Bot) handleMessageContext(ctx context.Context, session discordSender, b
 		}
 		return
 	case "!profile", "!compare":
+		if remaining, ok := b.checkUserCooldown(message.Author.ID); !ok {
+			wait := max(remaining.Round(time.Second), time.Second)
+			if _, sendErr := session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Please wait %v before running another command.", wait)); sendErr != nil {
+				log.Println("Error sending cooldown message:", sendErr)
+			}
+			return
+		}
+		if !b.acquireCommandSlot() {
+			if _, sendErr := session.ChannelMessageSend(message.ChannelID, "Bot is busy. Please try again in a moment."); sendErr != nil {
+				log.Println("Error sending busy message:", sendErr)
+			}
+			return
+		}
+		defer b.releaseCommandSlot()
+
 		if err := b.ensureSession(ctx); err != nil {
 			log.Println("Error refreshing 101weiqi session:", err)
 			if _, sendErr := session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :("); sendErr != nil {
