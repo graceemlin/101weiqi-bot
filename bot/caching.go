@@ -70,12 +70,6 @@ func loadFriendCache() error {
 	return nil
 }
 
-func saveFriendCache() error {
-	friendCacheMu.Lock()
-	defer friendCacheMu.Unlock()
-	return saveFriendCacheLocked()
-}
-
 func saveFriendCacheLocked() error {
 	if CacheFile == "" {
 		return nil

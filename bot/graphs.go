@@ -106,7 +106,7 @@ func graphCreate(statArray *[23]Statistic, username string, fillType FillType) e
 	return nil
 }
 
-func graphPrint(message *discordgo.MessageCreate, session *discordgo.Session) error {
+func graphPrint(message *discordgo.MessageCreate, session discordSender) error {
 	// open histogram image
 	imageFile, err := os.Open(HistogramFile)
 	if err != nil {
@@ -122,7 +122,7 @@ func graphPrint(message *discordgo.MessageCreate, session *discordgo.Session) er
 	return nil
 }
 
-func createAndSendGraph(statArray *[23]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session *discordgo.Session) error {
+func createAndSendGraph(statArray *[23]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session discordSender) error {
 	graphMu.Lock()
 	defer graphMu.Unlock()
 

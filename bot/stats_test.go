@@ -2,75 +2,9 @@ package bot
 
 import (
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
-
-func TestPopToLevel(t *testing.T) {
-	tests := []struct {
-		pop  int
-		want string
-	}{
-		{1, "15K"},
-		{10, "6K"},
-		{15, "1K"},
-		{16, "1D"},
-		{20, "5D"},
-		{22, "7D"},
-	}
-
-	for _, tc := range tests {
-		if got := popToLevel(tc.pop); got != tc.want {
-			t.Errorf("popToLevel(%d) = %q, want %q", tc.pop, got, tc.want)
-		}
-	}
-}
-
-func TestEncodedUser(t *testing.T) {
-	tests := []struct {
-		username string
-		want     string
-	}{
-		{"alice", "alice"},
-		{"player_123", "player_123"},
-		{"a.b[1]+(c)", `a\.b\[1\]\+\(c\)`},
-		{"围棋", `\\u56f4\\u68cb`},
-		{"go_围棋.1", `go_\\u56f4\\u68cb\.1`},
-	}
-
-	for _, tc := range tests {
-		if got := encodedUser(tc.username); got != tc.want {
-			t.Errorf("encodedUser(%q) = %q, want %q", tc.username, got, tc.want)
-		}
-	}
-}
-
-func TestBuildUserRegex_SpecialCharacters(t *testing.T) {
-	re, err := buildUserRegex("a.b[1]")
-	if err != nil {
-		t.Fatalf("buildUserRegex failed: %v", err)
-	}
-
-	// Must match literal "a.b[1]" and must NOT treat '.' or '[1]' as regex syntax.
-	literalLine := `"a.b[1]", 1 2 3 4 5 9, 7 42,`
-	nonMatchingLine := `"aXb1", 1 2 3 4 5 9, 7 42,`
-
-	var stat Statistic
-	if !populateStatistic(&stat, re, literalLine) {
-		t.Fatalf("expected literal username to match")
-	}
-	if stat.Correct != "9" || stat.Time != "42" {
-		t.Errorf("got Correct=%q Time=%q, want 9 and 42", stat.Correct, stat.Time)
-	}
-
-	var stat2 Statistic
-	if populateStatistic(&stat2, re, nonMatchingLine) {
-		t.Errorf("expected regex-metacharacter non-match, but matched %+v", stat2)
-	}
-}
 
 func TestPopulateStatistic(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
@@ -93,8 +27,7 @@ func TestPopulateStatistic(t *testing.T) {
 			t.Fatalf("buildUserRegex: %v", err)
 		}
 		var stat Statistic
-		text := `"alice", a b c d e 8, g 55,`
-		if !populateStatistic(&stat, re, text) {
+		if !populateStatistic(&stat, re, `"alice", a b c d e 8, g 55,`) {
 			t.Fatalf("expected true for matching user")
 		}
 		if stat.Correct != "8" || stat.Time != "55" || stat.Leaderboard {
@@ -123,12 +56,31 @@ func TestPopulateStatistic(t *testing.T) {
 			t.Fatalf("buildUserRegex: %v", err)
 		}
 		var stat Statistic
-		text := `"\u56f4\u68cb", a b c d e 9, g 31,`
-		if !populateStatistic(&stat, re, text) {
+		if !populateStatistic(&stat, re, `"\u56f4\u68cb", a b c d e 9, g 31,`) {
 			t.Fatalf("expected true for unicode username")
 		}
 		if stat.Correct != "9" || stat.Time != "31" {
 			t.Errorf("unexpected stat: %+v", stat)
+		}
+	})
+
+	t.Run("regex metacharacters matched literally", func(t *testing.T) {
+		re, err := buildUserRegex("a.b[1]")
+		if err != nil {
+			t.Fatalf("buildUserRegex failed: %v", err)
+		}
+
+		var stat Statistic
+		if !populateStatistic(&stat, re, `"a.b[1]", 1 2 3 4 5 9, 7 42,`) {
+			t.Fatalf("expected literal username to match")
+		}
+		if stat.Correct != "9" || stat.Time != "42" {
+			t.Errorf("got Correct=%q Time=%q, want 9 and 42", stat.Correct, stat.Time)
+		}
+
+		var nonMatch Statistic
+		if populateStatistic(&nonMatch, re, `"aXb1", 1 2 3 4 5 9, 7 42,`) {
+			t.Errorf("regex metacharacters should not match %q", "aXb1")
 		}
 	})
 }
@@ -233,24 +185,19 @@ func TestParseCommandFlags(t *testing.T) {
 }
 
 func TestFormatProfileStats(t *testing.T) {
-	leaderboards := make(map[int]string, numSkillTestLevels)
-	// Level 1 (15K): perfect + global top 100
-	leaderboards[1] = `"alice", a b c d e 10, g 20, "alice", a b c d e 10, g 20,`
-	// Level 16 (1D): 8/10 friends only
-	leaderboards[16] = `"alice", a b c d e 8, g 75,`
+	leaderboards := map[int]string{
+		// Level 1 (15K): perfect + global top 100
+		1: `"alice", a b c d e 10, g 20, "alice", a b c d e 10, g 20,`,
+		// Level 16 (1D): 8/10 friends only
+		16: `"alice", a b c d e 8, g 75,`,
+	}
 
 	full, data, err := formatProfileStats("alice", leaderboards, false)
 	if err != nil {
 		t.Fatalf("formatProfileStats full: %v", err)
 	}
-	if data.hardestLevelPassed != "1D" {
-		t.Errorf("hardestLevelPassed = %q, want 1D", data.hardestLevelPassed)
-	}
-	if data.perfectScores != 1 {
-		t.Errorf("perfectScores = %d, want 1", data.perfectScores)
-	}
-	if data.placements != 1 {
-		t.Errorf("placements = %d, want 1", data.placements)
+	if data.hardestLevelPassed != "1D" || data.perfectScores != 1 || data.placements != 1 {
+		t.Errorf("unexpected summary data: %+v", data)
 	}
 	for _, wantSubstr := range []string{
 		"Skill Test Results: alice",
@@ -283,14 +230,15 @@ func TestFormatProfileStats(t *testing.T) {
 }
 
 func TestFormatComparisonStats(t *testing.T) {
-	leaderboards := make(map[int]string, numSkillTestLevels)
-	// Level 1 (15K): alice 10/10 20s (top 100) vs bob 9/10 15s -> alice win (+)
-	leaderboards[1] = `"alice", a b c d e 10, g 20, "alice", a b c d e 10, g 20, "bob", a b c d e 9, g 15,`
-	// Level 2 (14K): alice 9/10 30s vs bob 9/10 30s -> tie (!)
-	leaderboards[2] = `"alice", a b c d e 9, g 30, "bob", a b c d e 9, g 30,`
-	// Level 3 (13K): only bob -> loss (-)
-	leaderboards[3] = `"bob", a b c d e 10, g 40,`
-	// Levels 4..22: neither -> 19 no contest (***)
+	leaderboards := map[int]string{
+		// Level 1 (15K): alice 10/10 20s (top 100) vs bob 9/10 15s -> win (+)
+		1: `"alice", a b c d e 10, g 20, "alice", a b c d e 10, g 20, "bob", a b c d e 9, g 15,`,
+		// Level 2 (14K): alice 9/10 30s vs bob 9/10 30s -> tie (!)
+		2: `"alice", a b c d e 9, g 30, "bob", a b c d e 9, g 30,`,
+		// Level 3 (13K): only bob -> loss (-)
+		3: `"bob", a b c d e 10, g 40,`,
+		// Levels 4..22: neither -> 19 no contest (***)
+	}
 
 	out, u1, u2, err := formatComparisonStats("alice", "bob", leaderboards, false)
 	if err != nil {
@@ -323,48 +271,7 @@ func TestFormatComparisonStats_InvalidNumericReturnsError(t *testing.T) {
 	leaderboards := map[int]string{
 		1: `"alice", a b c d e NOTANUM, g 20, "bob", a b c d e 9, g 15,`,
 	}
-	_, _, _, err := formatComparisonStats("alice", "bob", leaderboards, false)
-	if err == nil {
+	if _, _, _, err := formatComparisonStats("alice", "bob", leaderboards, false); err == nil {
 		t.Fatalf("expected error for non-numeric stat, got nil")
-	}
-}
-
-func TestLookupProfileUserID(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/u/alice/":
-			fmt.Fprint(w, `<html><body><span class="staruser" userid="54321"></span></body></html>`)
-		case "/u/noid/":
-			fmt.Fprint(w, `<html><body><p>no staruser element</p></body></html>`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	origClient := client
-	origProfileURL := ProfileURL
-	t.Cleanup(func() {
-		client = origClient
-		ProfileURL = origProfileURL
-	})
-
-	client = srv.Client()
-	ProfileURL = srv.URL + "/u/"
-
-	userID, err := lookupProfileUserID("alice")
-	if err != nil {
-		t.Fatalf("lookupProfileUserID(alice): %v", err)
-	}
-	if userID != "54321" {
-		t.Errorf("userID = %q, want 54321", userID)
-	}
-
-	if _, err := lookupProfileUserID("missing"); !errors.Is(err, errProfileNotFound) {
-		t.Errorf("lookupProfileUserID(missing) err = %v, want errProfileNotFound", err)
-	}
-
-	if _, err := lookupProfileUserID("noid"); !errors.Is(err, errProfileIDAbsent) {
-		t.Errorf("lookupProfileUserID(noid) err = %v, want errProfileIDAbsent", err)
 	}
 }

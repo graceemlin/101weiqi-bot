@@ -3,6 +3,7 @@ package bot
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/cookiejar"
@@ -16,6 +17,11 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 )
+
+type discordSender interface {
+	ChannelMessageSend(channelID, content string, options ...discordgo.RequestOption) (*discordgo.Message, error)
+	ChannelFileSend(channelID, name string, r io.Reader, options ...discordgo.RequestOption) (*discordgo.Message, error)
+}
 
 var (
 	// BotToken is the Discord bot authentication token.
@@ -151,12 +157,20 @@ func ensureSession() error {
 }
 
 func newMessage(session *discordgo.Session, message *discordgo.MessageCreate) {
+	var botUserID string
+	if session != nil && session.State != nil && session.State.User != nil {
+		botUserID = session.State.User.ID
+	}
+	handleMessage(session, botUserID, message)
+}
+
+func handleMessage(session discordSender, botUserID string, message *discordgo.MessageCreate) {
 	if message == nil || message.Author == nil {
 		return
 	}
 
 	// prevent bot from responding to its own message
-	if session != nil && session.State != nil && session.State.User != nil && message.Author.ID == session.State.User.ID {
+	if botUserID != "" && message.Author.ID == botUserID {
 		return
 	}
 

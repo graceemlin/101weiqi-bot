@@ -99,7 +99,7 @@ func parseCommandFlags(flag string) (commandFlags, error) {
 	return parsed, nil
 }
 
-func sendFlagError(session *discordgo.Session, channelID, usage string, err error) {
+func sendFlagError(session discordSender, channelID, usage string, err error) {
 	session.ChannelMessageSend(channelID, usage)
 	var parseErr *flagParseError
 	if errors.As(err, &parseErr) {
@@ -294,7 +294,7 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 	return compareResults.String(), user1Data, user2Data, nil
 }
 
-func getProfileStats(message *discordgo.MessageCreate, session *discordgo.Session) {
+func getProfileStats(message *discordgo.MessageCreate, session discordSender) {
 	parts := strings.Fields(message.Content)
 	if len(parts) == 0 || parts[0] != "!profile" {
 		return
@@ -381,7 +381,7 @@ func getProfileStats(message *discordgo.MessageCreate, session *discordgo.Sessio
 	}
 }
 
-func getComparisonStats(message *discordgo.MessageCreate, session *discordgo.Session) {
+func getComparisonStats(message *discordgo.MessageCreate, session discordSender) {
 	parts := strings.Fields(message.Content)
 	if len(parts) == 0 || parts[0] != "!compare" {
 		return
@@ -571,7 +571,7 @@ func lookupProfileUserID(username string) (string, error) {
 	return userID, nil
 }
 
-func validProfile(message *discordgo.MessageCreate, session *discordgo.Session, username string) (bool, string) {
+func validProfile(message *discordgo.MessageCreate, session discordSender, username string) (bool, string) {
 	// disallow self-lookup
 	if username == Username {
 		session.ChannelMessageSend(message.ChannelID, "You can see your own stats at https://www.101weiqi.com/guan/")

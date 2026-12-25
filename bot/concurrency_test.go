@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -304,5 +305,49 @@ func TestConcurrentLeaderboardRetrieval_SuccessAndRaceSafety(t *testing.T) {
 		if string(data) != want {
 			t.Errorf("file %s = %q, want %q", path, string(data), want)
 		}
+	}
+}
+
+func TestEnsureSession_DeduplicatesConcurrentRelogin(t *testing.T) {
+	var loginCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login/":
+			loginCalls.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-1", Path: "/"})
+			fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-1">`)
+		case "/wq/login/":
+			http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "sess-1", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	origClient, origHome, origLogin, origLoginWQ := client, HomeURL, LoginURL, LoginWQURL
+	t.Cleanup(func() { client, HomeURL, LoginURL, LoginWQURL = origClient, origHome, origLogin, origLoginWQ })
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	client = &http.Client{Jar: jar}
+	HomeURL = srv.URL + "/home/"
+	LoginURL = srv.URL + "/login/"
+	LoginWQURL = srv.URL + "/wq/login/"
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := ensureSession(); err != nil {
+				t.Errorf("ensureSession() failed: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := loginCalls.Load(); got != 1 {
+		t.Errorf("login called %d times, want 1", got)
 	}
 }
