@@ -58,6 +58,7 @@ func (e *flagParseError) Error() string {
 var (
 	errProfileNotFound = errors.New("profile not found")
 	errProfileIDAbsent = errors.New("profile userid not found")
+	errInvalidProfile  = errors.New("invalid profile")
 )
 
 func parseCommandFlags(flag string) (commandFlags, error) {
@@ -275,6 +276,27 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 	return compareResults.String(), user1Data, user2Data, nil
 }
 
+// ensureUserFriended adds username to the friends list and cache if absent.
+// It returns true when already cached, or errInvalidProfile if validation fails.
+func (b *Bot) ensureUserFriended(message *discordgo.MessageCreate, session discordSender, username string) (bool, error) {
+	if _, isCached := b.getUserIDFromFriendCache(username); isCached {
+		return true, nil
+	}
+	profileValid, resolvedID := b.validProfile(message, session, username)
+	if !profileValid {
+		return false, errInvalidProfile
+	}
+	if err := b.friend(ActionAddFriend, username, resolvedID); err != nil {
+		log.Printf("Error friending user %s: %v", username, err)
+		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
+		return false, err
+	}
+	if err := b.addToFriendCache(username, resolvedID); err != nil {
+		log.Printf("Warning: failed to save friend cache for %s: %v", username, err)
+	}
+	return false, nil
+}
+
 func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordSender) {
 	parts := strings.Fields(message.Content)
 	if len(parts) == 0 || parts[0] != "!profile" {
@@ -299,28 +321,9 @@ func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordS
 	// user from message
 	username := parts[1]
 
-	cached := false
-	_, isCached := b.getUserIDFromFriendCache(username)
-	if isCached {
-		cached = true
-	} else {
-		// check if user profile exists
-		profileValid, resolvedID := b.validProfile(message, session, username)
-		if !profileValid {
-			return
-		}
-
-		// friend user
-		if err := b.friend(ActionAddFriend, username, resolvedID); err != nil {
-			log.Printf("Error friending user %s: %v", username, err)
-			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
-			return
-		}
-
-		// add user info to cache
-		if err := b.addToFriendCache(username, resolvedID); err != nil {
-			log.Printf("Warning: failed to save friend cache for %s: %v", username, err)
-		}
+	cached, err := b.ensureUserFriended(message, session, username)
+	if err != nil {
+		return
 	}
 
 	// print loading message
@@ -386,49 +389,18 @@ func (b *Bot) getComparisonStats(message *discordgo.MessageCreate, session disco
 	username1 := parts[1]
 	username2 := parts[2]
 
-	_, user1IsCached := b.getUserIDFromFriendCache(username1)
-	if !user1IsCached {
-		// check if user profile exists
-		user1Valid, resolvedID1 := b.validProfile(message, session, username1)
-		if !user1Valid {
-			session.ChannelMessageSend(message.ChannelID, "Please try again with two valid 101weiqi usernames")
-			return
-		}
-
-		// friend user 1
-		if err := b.friend(ActionAddFriend, username1, resolvedID1); err != nil {
-			log.Printf("Error friending user %s: %v", username1, err)
-			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username1))
-			return
-		}
-		// add user 1 info to cache
-		if err := b.addToFriendCache(username1, resolvedID1); err != nil {
-			log.Printf("Warning: failed to save friend cache for %s: %v", username1, err)
-		}
-	}
-
-	_, user2IsCached := b.getUserIDFromFriendCache(username2)
-	if !user2IsCached {
-		user2Valid, resolvedID2 := b.validProfile(message, session, username2)
-		if !user2Valid {
-			session.ChannelMessageSend(message.ChannelID, "Please try again with two valid 101weiqi usernames")
-			return
-		}
-
-		// friend user 2
-		if err := b.friend(ActionAddFriend, username2, resolvedID2); err != nil {
-			log.Printf("Error friending user %s: %v", username2, err)
-			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username2))
-			return
-		}
-		// add user 2 info to cache
-		if err := b.addToFriendCache(username2, resolvedID2); err != nil {
-			log.Printf("Warning: failed to save friend cache for %s: %v", username2, err)
-		}
-	}
-
 	// cached check is true if both user profiles were previously queried
-	cached := user1IsCached && user2IsCached
+	cached := true
+	for _, username := range [2]string{username1, username2} {
+		wasCached, err := b.ensureUserFriended(message, session, username)
+		if err != nil {
+			if errors.Is(err, errInvalidProfile) {
+				session.ChannelMessageSend(message.ChannelID, "Please try again with two valid 101weiqi usernames")
+			}
+			return
+		}
+		cached = cached && wasCached
+	}
 
 	// send loading messages
 	if flags.forceInvalidation {
