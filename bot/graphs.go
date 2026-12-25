@@ -137,6 +137,10 @@ func (b *Bot) writeHistogramFile(data []byte) error {
 		_ = tmpFile.Close()
 		return fmt.Errorf("writing temporary histogram file: %w", err)
 	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("syncing temporary histogram file: %w", err)
+	}
 	if err := tmpFile.Close(); err != nil {
 		return fmt.Errorf("closing temporary histogram file: %w", err)
 	}

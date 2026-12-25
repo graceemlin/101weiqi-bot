@@ -302,6 +302,8 @@ func New(cfg Config) (*Bot, error) {
 
 // Init authenticates with 101weiqi and loads persisted friend and leaderboard caches.
 func (b *Bot) Init() error {
+	b.cleanupStaleTempFiles()
+
 	// initial 101weiqi login
 	if err := b.login(context.Background()); err != nil {
 		if !b.cfg.AllowDeferredLogin {

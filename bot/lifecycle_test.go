@@ -3,7 +3,12 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -175,4 +180,113 @@ func TestCommandTimeout_CancelsSlowLeaderboardFetch(t *testing.T) {
 			t.Errorf("elapsed = %v, want 2s virtual time", elapsed)
 		}
 	})
+}
+
+func TestFetchProfilePage_Only404WrapsNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		wantNotFound bool
+		wantReplySub string
+	}{
+		{"404 wraps errProfileNotFound", http.StatusNotFound, true, "not found"},
+		{"429 does not wrap errProfileNotFound", http.StatusTooManyRequests, false, "Error fetching profile."},
+		{"503 does not wrap errProfileNotFound", http.StatusServiceUnavailable, false, "Error fetching profile."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "status error", tc.status)
+			}), true)
+
+			_, err := b.fetchProfilePage(context.Background(), "alice")
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if got := errors.Is(err, errProfileNotFound); got != tc.wantNotFound {
+				t.Errorf("errors.Is(err, errProfileNotFound) = %v, want %v (err=%v)", got, tc.wantNotFound, err)
+			}
+
+			sender := &fakeSender{}
+			b.handleMessage(sender, "bot-id", makeMessage("user-1", "!profile alice"))
+			if len(sender.messages) != 1 || !strings.Contains(sender.messages[0], tc.wantReplySub) {
+				t.Errorf("messages = %v, want substring %q", sender.messages, tc.wantReplySub)
+			}
+		})
+	}
+}
+
+func TestCaching_IgnoresEmptyPopFileAndInitCleansStaleTemps(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login/":
+			http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-1", Path: "/"})
+			fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-1">`)
+		case "/wq/login/":
+			http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "sess-1", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, "cache")
+	cacheFile := filepath.Join(cacheDir, "friends.txt")
+	histFile := filepath.Join(cacheDir, "histogram.png")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	// Write one empty pop_1.txt, one valid pop_2.txt, and stale temp files.
+	if err := os.WriteFile(filepath.Join(cacheDir, "pop_1.txt"), []byte("   \n"), 0o600); err != nil {
+		t.Fatalf("WriteFile pop_1: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "pop_2.txt"), []byte("valid-level-2"), 0o600); err != nil {
+		t.Fatalf("WriteFile pop_2: %v", err)
+	}
+	staleFiles := []string{
+		filepath.Join(cacheDir, "pop_1.tmp.12345"),
+		filepath.Join(cacheDir, "friends.txt.tmp.67890"),
+		filepath.Join(cacheDir, "histogram.png.tmp.abcde"),
+	}
+	for _, p := range staleFiles {
+		if err := os.WriteFile(p, []byte("orphan"), 0o600); err != nil {
+			t.Fatalf("WriteFile %s: %v", p, err)
+		}
+	}
+	unrelatedTemp := filepath.Join(cacheDir, "other.tmp.99999")
+	if err := os.WriteFile(unrelatedTemp, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("WriteFile %s: %v", unrelatedTemp, err)
+	}
+
+	b, err := New(Config{
+		CacheDir:      cacheDir,
+		CacheFile:     cacheFile,
+		HistogramFile: histFile,
+		LoginURL:      srv.URL + "/login/",
+		LoginWQURL:    srv.URL + "/wq/login/",
+		HTTPClient:    srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	if err := b.Init(); err != nil {
+		t.Fatalf("Init(): %v", err)
+	}
+
+	if _, found := b.getLocalLeaderboard(1); found {
+		t.Error("empty pop_1.txt was loaded instead of ignored")
+	}
+	if got, found := b.getLocalLeaderboard(2); !found || got != "valid-level-2" {
+		t.Errorf("pop_2 = (%q, %v), want (valid-level-2, true)", got, found)
+	}
+	for _, p := range staleFiles {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale temp file %s still exists (stat err=%v)", p, err)
+		}
+	}
+	if _, err := os.Stat(unrelatedTemp); err != nil {
+		t.Errorf("unrelated temp file %s was removed (stat err=%v)", unrelatedTemp, err)
+	}
 }

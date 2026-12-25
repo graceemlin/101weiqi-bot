@@ -2,6 +2,8 @@ package bot
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -11,6 +13,48 @@ import (
 	"sync"
 )
 
+func (b *Bot) cleanupStaleTempFiles() {
+	cleanDir := func(dir string, match func(string) bool) {
+		if dir == "" {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				log.Printf("Warning: reading directory %q for temp cleanup: %v", dir, err)
+			}
+			return
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !match(entry.Name()) {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("Warning: removing stale temp file %q: %v", path, err)
+			}
+		}
+	}
+
+	if b.cfg.CacheDir != "" {
+		cleanDir(b.cfg.CacheDir, func(name string) bool {
+			return strings.HasPrefix(name, "pop_") && strings.Contains(name, ".tmp.")
+		})
+	}
+	if b.cfg.CacheFile != "" {
+		prefix := filepath.Base(b.cfg.CacheFile) + ".tmp."
+		cleanDir(filepath.Dir(b.cfg.CacheFile), func(name string) bool {
+			return strings.HasPrefix(name, prefix)
+		})
+	}
+	if b.cfg.HistogramFile != "" {
+		prefix := filepath.Base(b.cfg.HistogramFile) + ".tmp."
+		cleanDir(filepath.Dir(b.cfg.HistogramFile), func(name string) bool {
+			return strings.HasPrefix(name, prefix)
+		})
+	}
+}
+
 func (b *Bot) loadFriendCache() error {
 	if b.cfg.CacheFile == "" {
 		return nil
@@ -19,7 +63,7 @@ func (b *Bot) loadFriendCache() error {
 	// open cache file
 	friendFile, err := os.Open(b.cfg.CacheFile)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			log.Println("No cache file to load.")
 			return nil
 		}
@@ -97,6 +141,10 @@ func (b *Bot) saveFriendCache(friends map[string]string) error {
 		_ = tempFriendCache.Close()
 		return fmt.Errorf("flushing friend cache file: %w", err)
 	}
+	if err := tempFriendCache.Sync(); err != nil {
+		_ = tempFriendCache.Close()
+		return fmt.Errorf("syncing temporary friend cache file: %w", err)
+	}
 	if err := tempFriendCache.Close(); err != nil {
 		return fmt.Errorf("closing temporary friend cache file: %w", err)
 	}
@@ -166,11 +214,15 @@ func (b *Bot) loadSkillTestCaches() error {
 
 		data, err := os.ReadFile(cachePath)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if errors.Is(err, os.ErrNotExist) {
 				log.Printf("Cache file for pop %d does not exist.", popLevel)
 				continue
 			}
 			return fmt.Errorf("reading leaderboard cache file for pop %d: %w", popLevel, err)
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			log.Printf("Cache file for pop %d is empty; ignoring.", popLevel)
+			continue
 		}
 
 		loaded[popLevel] = string(data)
@@ -216,6 +268,10 @@ func (b *Bot) saveSkillTestCache(popLevel int, leaderboardText string) error {
 	if _, err := tempSkillTestFile.WriteString(leaderboardText); err != nil {
 		_ = tempSkillTestFile.Close()
 		return fmt.Errorf("writing temporary leaderboard cache file: %w", err)
+	}
+	if err := tempSkillTestFile.Sync(); err != nil {
+		_ = tempSkillTestFile.Close()
+		return fmt.Errorf("syncing temporary leaderboard cache file: %w", err)
 	}
 	if err := tempSkillTestFile.Close(); err != nil {
 		return fmt.Errorf("closing temporary leaderboard cache file: %w", err)
