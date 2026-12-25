@@ -155,23 +155,31 @@ func joinLeaderboardErrors(errs []error) error {
 }
 
 func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error) {
+	// Snapshot friendEpoch before fetching so friends added mid-refresh stay stale.
+	epochSnapshot := b.currentFriendEpoch()
+
 	var cachedTexts [numSkillTestLevels + 1]string
 	var found [numSkillTestLevels + 1]bool
 	missing := numSkillTestLevels
+	effectiveCached := cached
 
-	if cached {
+	if effectiveCached {
 		// Read all cached levels under one RLock.
 		b.skillTestCacheMu.RLock()
-		for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
-			if text, ok := b.skillTestCaches[popLevel]; ok {
-				cachedTexts[popLevel] = text
-				found[popLevel] = true
-				missing--
+		if b.leaderboardEpoch < epochSnapshot {
+			effectiveCached = false
+		} else {
+			for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
+				if text, ok := b.skillTestCaches[popLevel]; ok {
+					cachedTexts[popLevel] = text
+					found[popLevel] = true
+					missing--
+				}
 			}
 		}
 		b.skillTestCacheMu.RUnlock()
 
-		if missing == 0 {
+		if effectiveCached && missing == 0 {
 			leaderboards := make(map[int]string, numSkillTestLevels)
 			for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
 				leaderboards[popLevel] = cachedTexts[popLevel]
@@ -195,8 +203,8 @@ func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error
 		go func(popLevel int) {
 			defer waitGroup.Done()
 
-			// Pass cached so a parallel cache write can still satisfy this level.
-			leaderboardText, err := b.fetchLeaderboardContext(ctx, cached, popLevel)
+			// Pass effectiveCached so stale caches are never reused after a friend add.
+			leaderboardText, err := b.fetchLeaderboardContext(ctx, effectiveCached, popLevel)
 			if err != nil {
 				errs[popLevel] = fmt.Errorf("pop level %d: %w", popLevel, err)
 				cancel()
@@ -211,6 +219,12 @@ func (b *Bot) concurrentLeaderboardRetrieval(cached bool) (map[int]string, error
 	if err := joinLeaderboardErrors(errs[1:]); err != nil {
 		return nil, err
 	}
+
+	b.skillTestCacheMu.Lock()
+	if b.leaderboardEpoch < epochSnapshot {
+		b.leaderboardEpoch = epochSnapshot
+	}
+	b.skillTestCacheMu.Unlock()
 
 	leaderboards := make(map[int]string, numSkillTestLevels)
 	for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {

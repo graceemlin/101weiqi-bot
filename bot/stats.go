@@ -356,6 +356,9 @@ func (b *Bot) getProfileStats(message *discordgo.MessageCreate, session discordS
 	if err != nil {
 		return
 	}
+	if cached && b.needsLeaderboardRefresh() {
+		cached = false
+	}
 
 	// print loading message
 	if flags.forceInvalidation {
@@ -431,6 +434,9 @@ func (b *Bot) getComparisonStats(message *discordgo.MessageCreate, session disco
 			return
 		}
 		cached = cached && wasCached
+	}
+	if cached && b.needsLeaderboardRefresh() {
+		cached = false
 	}
 
 	// send loading messages

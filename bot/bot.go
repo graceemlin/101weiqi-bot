@@ -204,15 +204,18 @@ type Bot struct {
 	sessionCookiePath   string
 
 	// Acquire friendWriteMu before friendCacheMu.
+	// Never hold friendCacheMu and skillTestCacheMu at the same time.
 	friendWriteMu sync.Mutex
 	friendCacheMu sync.RWMutex
 	cachedFriends map[string]string
+	friendEpoch   uint64
 
 	// Acquire skillTestWriteMu or skillTestOverflowWriteMu before skillTestCacheMu.
 	skillTestWriteMu         [numSkillTestLevels + 1]sync.Mutex
 	skillTestOverflowWriteMu sync.Mutex
 	skillTestCacheMu         sync.RWMutex
 	skillTestCaches          map[int]string
+	leaderboardEpoch         uint64
 
 	graphMu sync.Mutex
 

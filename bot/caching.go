@@ -117,6 +117,20 @@ func (b *Bot) getUserIDFromFriendCache(username string) (string, bool) {
 	return userID, found
 }
 
+func (b *Bot) currentFriendEpoch() uint64 {
+	b.friendCacheMu.RLock()
+	defer b.friendCacheMu.RUnlock()
+	return b.friendEpoch
+}
+
+func (b *Bot) needsLeaderboardRefresh() bool {
+	friendEpoch := b.currentFriendEpoch()
+	b.skillTestCacheMu.RLock()
+	stale := b.leaderboardEpoch < friendEpoch
+	b.skillTestCacheMu.RUnlock()
+	return stale
+}
+
 func (b *Bot) addToFriendCache(username, userID string) error {
 	b.friendWriteMu.Lock()
 	defer b.friendWriteMu.Unlock()
@@ -126,7 +140,10 @@ func (b *Bot) addToFriendCache(username, userID string) error {
 	if b.cachedFriends == nil {
 		b.cachedFriends = make(map[string]string)
 	}
-	b.cachedFriends[username] = userID
+	if existingID, existed := b.cachedFriends[username]; !existed || existingID != userID {
+		b.cachedFriends[username] = userID
+		b.friendEpoch++
+	}
 	if b.cfg.CacheFile != "" {
 		snapshot = maps.Clone(b.cachedFriends)
 	}

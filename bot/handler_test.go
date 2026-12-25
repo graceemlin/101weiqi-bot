@@ -102,11 +102,13 @@ func setupHandlerBot(t *testing.T, handler http.Handler, loggedIn bool) *Bot {
 
 func seedCachedLeaderboards(t *testing.T, b *Bot, content string) {
 	t.Helper()
+	friendEpoch := b.currentFriendEpoch()
 	b.skillTestCacheMu.Lock()
 	defer b.skillTestCacheMu.Unlock()
 	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
 		b.skillTestCaches[lvl] = content
 	}
+	b.leaderboardEpoch = friendEpoch
 }
 
 func TestHandleMessage_FilteringAndSessionGuards(t *testing.T) {
