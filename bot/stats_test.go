@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestPopulateStatistic(t *testing.T) {
@@ -69,6 +70,18 @@ func TestPopulateStatistic(t *testing.T) {
 		var nonMatch Statistic
 		if populateStatistic(&nonMatch, needle, `"aXb1", 1 2 3 4 5 9, 7 42,`) {
 			t.Errorf("regex metacharacters should not match %q", "aXb1")
+		}
+	})
+
+	t.Run("skips malformed non-numeric match and finds later valid entry", func(t *testing.T) {
+		needle := userStatNeedle("alice")
+		var stat Statistic
+		text := `"alice", a b c d e BAD, g 20, noise "alice", a b c d e 9, g 34, "alice", a b c d e 9, g 34,`
+		if !populateStatistic(&stat, needle, text) {
+			t.Fatalf("expected valid second match to succeed")
+		}
+		if stat.Correct != "9" || stat.Time != "34" || !stat.Leaderboard {
+			t.Errorf("unexpected stat: %+v", stat)
 		}
 	})
 }
@@ -180,10 +193,7 @@ func TestFormatProfileStats(t *testing.T) {
 		16: `"alice", a b c d e 8, g 75,`,
 	}
 
-	full, data, err := formatProfileStats("alice", leaderboards, false)
-	if err != nil {
-		t.Fatalf("formatProfileStats full: %v", err)
-	}
+	full, data := formatProfileStats("alice", leaderboards, false)
 	if data.hardestLevelPassed != "1D" || data.perfectScores != 1 || data.placements != 1 {
 		t.Errorf("unexpected summary data: %+v", data)
 	}
@@ -205,10 +215,7 @@ func TestFormatProfileStats(t *testing.T) {
 		}
 	}
 
-	truncated, _, err := formatProfileStats("alice", leaderboards, true)
-	if err != nil {
-		t.Fatalf("formatProfileStats truncated: %v", err)
-	}
+	truncated, _ := formatProfileStats("alice", leaderboards, true)
 	if strings.Contains(truncated, "15K:") {
 		t.Errorf("truncated output should omit per-level rows:\n%s", truncated)
 	}
@@ -255,21 +262,33 @@ func TestFormatComparisonStats(t *testing.T) {
 	}
 }
 
-func TestFormatComparisonStats_InvalidNumericReturnsError(t *testing.T) {
+func TestFormatComparisonStats_SkipsMalformedNonNumericEntries(t *testing.T) {
 	leaderboards := map[int]string{
 		1: `"alice", a b c d e NOTANUM, g 20, "bob", a b c d e 9, g 15,`,
 	}
-	if _, _, _, err := formatComparisonStats("alice", "bob", leaderboards, false); err == nil {
-		t.Fatalf("expected error for non-numeric stat, got nil")
+	_, u1, u2, err := formatComparisonStats("alice", "bob", leaderboards, false)
+	if err != nil {
+		t.Fatalf("formatComparisonStats unexpected error: %v", err)
+	}
+	if u1.userStats[1].Correct != "N/A" || u2.userStats[1].Correct != "9" {
+		t.Errorf("got u1=%+v u2=%+v", u1.userStats[1], u2.userStats[1])
 	}
 }
 
 func referenceEncodedUser(username string) string {
 	var encoded strings.Builder
 	for _, character := range username {
-		if character > 127 {
-			fmt.Fprintf(&encoded, "\\\\u%04x", character)
-		} else {
+		switch {
+		case character == '"':
+			encoded.WriteString(regexp.QuoteMeta(`\"`))
+		case character == '\\':
+			encoded.WriteString(regexp.QuoteMeta(`\\`))
+		case character > 0xFFFF:
+			r1, r2 := utf16.EncodeRune(character)
+			fmt.Fprintf(&encoded, `\\u%04x\\u%04x`, r1, r2)
+		case character > 127:
+			fmt.Fprintf(&encoded, `\\u%04x`, character)
+		default:
 			encoded.WriteString(regexp.QuoteMeta(string(character)))
 		}
 	}
@@ -281,14 +300,29 @@ func referencePopulateStatistic(username, text string) (Statistic, bool) {
 	re := regexp.MustCompile(pattern)
 
 	var stat Statistic
-	match := re.FindStringSubmatch(text)
-	matches := re.FindAllString(text, -1)
-	if len(matches) > 1 {
-		stat.Leaderboard = true
+	foundFirst := false
+	for offset := 0; offset < len(text); {
+		loc := re.FindStringSubmatchIndex(text[offset:])
+		if loc == nil {
+			break
+		}
+		idx := offset + loc[0]
+		c := strings.Trim(text[offset+loc[12]:offset+loc[13]], ",")
+		elapsed := strings.Trim(text[offset+loc[16]:offset+loc[17]], ",")
+		if isNonNegativeIntToken(c) && isNonNegativeIntToken(elapsed) {
+			if !foundFirst {
+				stat.Correct = c
+				stat.Time = elapsed
+				foundFirst = true
+				offset = offset + loc[1]
+				continue
+			}
+			stat.Leaderboard = true
+			break
+		}
+		offset = idx + 1
 	}
-	if match != nil {
-		stat.Correct = strings.Trim(match[6], ",")
-		stat.Time = strings.Trim(match[8], ",")
+	if foundFirst {
 		return stat, true
 	}
 	stat.Correct = "N/A"
@@ -331,7 +365,7 @@ func TestPopulateStatisticDifferentialAgainstRE2(t *testing.T) {
 		{
 			name:     "username with space quote comma backslash",
 			username: "a b\"c,d\\e",
-			text:     "\"a b\"c,d\\e\", 1 2 3 4 5 10, 7 12,",
+			text:     `"a b\"c,d\\e", 1 2 3 4 5 10, 7 12,`,
 		},
 
 		// Unicode BMP, >0xFFFF runes, and invalid UTF-8
@@ -351,14 +385,14 @@ func TestPopulateStatisticDifferentialAgainstRE2(t *testing.T) {
 			text:     `"\u0080", 1 2 3 4 5 8, 7 40,`,
 		},
 		{
-			name:     "supplementary plane emoji >0xFFFF",
+			name:     "supplementary plane emoji >0xFFFF uses UTF-16 surrogates",
 			username: "go😀1",
-			text:     `"go\u1f6001", 1 2 3 4 5 10, 7 19,`,
+			text:     `"go\ud83d\ude001", 1 2 3 4 5 10, 7 19,`,
 		},
 		{
-			name:     "supplementary plane CJK >0xFFFF",
+			name:     "supplementary plane CJK >0xFFFF uses UTF-16 surrogates",
 			username: "𠀀",
-			text:     `"\u20000", 1 2 3 4 5 7, 7 50, "\u20000", 1 2 3 4 5 6, 7 60,`,
+			text:     `"\ud840\udc00", 1 2 3 4 5 7, 7 50, "\ud840\udc00", 1 2 3 4 5 6, 7 60,`,
 		},
 		{
 			name:     "invalid UTF-8 bytes in username decode to RuneError",
@@ -390,7 +424,7 @@ func TestPopulateStatisticDifferentialAgainstRE2(t *testing.T) {
 		{
 			name:     "all regex metacharacters",
 			username: `a.b+c*d?e(f)g[h]i{j}k^l$m|n\o`,
-			text:     `"a.b+c*d?e(f)g[h]i{j}k^l$m|n\o", 1 2 3 4 5 10, 7 11,`,
+			text:     `"a.b+c*d?e(f)g[h]i{j}k^l$m|n\\o", 1 2 3 4 5 10, 7 11,`,
 		},
 
 		// Vertical tab (\v) and non-ASCII spaces (\u00a0, \u3000) are NOT RE2 \s
@@ -551,7 +585,7 @@ func TestPopulateStatisticDifferentialAgainstRE2(t *testing.T) {
 	t.Run("all 128 ASCII single-byte usernames", func(t *testing.T) {
 		for b := range 128 {
 			username := string([]byte{byte(b)})
-			text := `"` + username + `", 1 2 3 4 5 9, 7 25,`
+			text := userStatNeedle(username) + ` 1 2 3 4 5 9, 7 25,`
 			wantStat, wantFound := referencePopulateStatistic(username, text)
 			var gotStat Statistic
 			gotFound := populateStatistic(&gotStat, userStatNeedle(username), text)
@@ -607,10 +641,7 @@ func TestFormatStatsExactOutput(t *testing.T) {
 		16: `"alice", a b c d e 8, g 75,`,
 	}
 
-	gotProfile, _, err := formatProfileStats("alice", leaderboards, true)
-	if err != nil {
-		t.Fatalf("formatProfileStats: %v", err)
-	}
+	gotProfile, _ := formatProfileStats("alice", leaderboards, true)
 	wantProfile := "```diff\n" +
 		"====================================================\n" +
 		"Skill Test Results: alice\n" +
@@ -624,10 +655,7 @@ func TestFormatStatsExactOutput(t *testing.T) {
 		t.Errorf("formatProfileStats truncated mismatch:\ngot:\n%s\nwant:\n%s", gotProfile, wantProfile)
 	}
 
-	fullProfile, _, err := formatProfileStats("alice", leaderboards, false)
-	if err != nil {
-		t.Fatalf("formatProfileStats full: %v", err)
-	}
+	fullProfile, _ := formatProfileStats("alice", leaderboards, false)
 	if !strings.Contains(fullProfile, "15K: \t10/10  \t20 seconds \t (Global Top 100)\n") {
 		t.Errorf("formatProfileStats full row format mismatch:\n%s", fullProfile)
 	}

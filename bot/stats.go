@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/bwmarrin/discordgo"
@@ -24,7 +25,7 @@ type Statistic struct {
 }
 
 type fullData struct {
-	userStats          [23]Statistic
+	userStats          [numSkillTestLevels + 1]Statistic
 	hardestLevelPassed string
 	placements         int
 	perfectScores      int
@@ -165,7 +166,7 @@ func parseCompareArgs(session discordSender, channelID string, parts []string) (
 	return username1, username2, flags, true
 }
 
-func formatProfileStats(username string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData, error) {
+func formatProfileStats(username string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData) {
 	const profileStatsBorder = "===================================================="
 
 	var results strings.Builder
@@ -222,7 +223,7 @@ func formatProfileStats(username string, popToCachedLeaderboardText map[int]stri
 	fmt.Fprintf(&results, "Highest Level Passed: %s\nPerfect Scores: %d\nLeaderboard Placements: %d\n%s\n```",
 		userData.hardestLevelPassed, userData.perfectScores, userData.placements, profileStatsBorder)
 
-	return results.String(), userData, nil
+	return results.String(), userData
 }
 
 func formatComparisonStats(username1, username2 string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData, fullData, error) {
@@ -441,12 +442,7 @@ func (b *Bot) runProfileStats(ctx context.Context, message *discordgo.MessageCre
 		return
 	}
 
-	formatted, userData, err := formatProfileStats(username, popToCachedLeaderboardText, flags.truncateResults)
-	if err != nil {
-		log.Printf("Error formatting profile stats for %q: %v", username, err)
-		_ = sendChannelMessage(session, message.ChannelID, "Error formatting skill test results.")
-		return
-	}
+	formatted, userData := formatProfileStats(username, popToCachedLeaderboardText, flags.truncateResults)
 
 	// print result
 	if err := sendChannelMessage(session, message.ChannelID, formatted); err != nil {
@@ -663,10 +659,10 @@ func popToLevel(popLevel int) string {
 }
 
 func populateStatistic(statistic *Statistic, needle, text string) bool {
-	if tok6, tok8, firstMatchEnd, ok := scanUserStatMatch(text, needle); ok {
-		statistic.Correct = strings.Trim(tok6, ",")
-		statistic.Time = strings.Trim(tok8, ",")
-		// A second match means the user appears on both the global leaderboard and the friends tab.
+	if correct, elapsed, firstMatchEnd, ok := scanUserStatMatch(text, needle); ok {
+		statistic.Correct = correct
+		statistic.Time = elapsed
+		// A second valid match means the user appears on both the global leaderboard and the friends tab.
 		_, _, _, statistic.Leaderboard = scanUserStatMatch(text[firstMatchEnd:], needle)
 		return true
 	}
@@ -682,30 +678,55 @@ func isRE2Space(ch byte) bool {
 	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\f' || ch == '\r'
 }
 
-// scanUserStatMatch finds needle and eight Go RE2 (\s) whitespace-separated
-// tokens. Partial matches return immediately because any later needle starts on
-// a strict suffix of the same tail and cannot contain more tokens.
-func scanUserStatMatch(text, needle string) (tok6, tok8 string, end int, ok bool) {
-	idx := strings.Index(text, needle)
-	if idx < 0 {
+func isNonNegativeIntToken(token string) bool {
+	if !isASCIIDigits(token) {
+		return false
+	}
+	val, err := strconv.Atoi(token)
+	return err == nil && val >= 0
+}
+
+// scanUserStatMatch finds needle followed by eight RE2 whitespace-separated
+// tokens whose 6th and 8th tokens parse as non-negative integers.
+// Malformed matches are skipped while scanning forward.
+func scanUserStatMatch(text, needle string) (correct, elapsed string, end int, ok bool) {
+	if needle == "" {
 		return "", "", 0, false
 	}
-	var tokens [8]string
-	pos := idx + len(needle)
-	for tokenIdx := range tokens {
-		for pos < len(text) && isRE2Space(text[pos]) {
-			pos++
-		}
-		start := pos
-		for pos < len(text) && !isRE2Space(text[pos]) {
-			pos++
-		}
-		if pos == start {
+	for offset := 0; offset < len(text); {
+		rel := strings.Index(text[offset:], needle)
+		if rel < 0 {
 			return "", "", 0, false
 		}
-		tokens[tokenIdx] = text[start:pos]
+		idx := offset + rel
+		var tokens [8]string
+		pos := idx + len(needle)
+		complete := true
+		for tokenIdx := range tokens {
+			for pos < len(text) && isRE2Space(text[pos]) {
+				pos++
+			}
+			start := pos
+			for pos < len(text) && !isRE2Space(text[pos]) {
+				pos++
+			}
+			if pos == start {
+				complete = false
+				break
+			}
+			tokens[tokenIdx] = text[start:pos]
+		}
+		if !complete {
+			return "", "", 0, false
+		}
+		c := strings.Trim(tokens[5], ",")
+		t := strings.Trim(tokens[7], ",")
+		if isNonNegativeIntToken(c) && isNonNegativeIntToken(t) {
+			return c, t, pos, true
+		}
+		offset = idx + 1
 	}
-	return tokens[5], tokens[7], pos, true
+	return "", "", 0, false
 }
 
 func userStatNeedle(username string) string {
@@ -713,9 +734,17 @@ func userStatNeedle(username string) string {
 	encoded.Grow(len(username) + 3)
 	encoded.WriteByte('"')
 	for _, character := range username {
-		if character > 127 {
+		switch {
+		case character == '"':
+			encoded.WriteString(`\"`)
+		case character == '\\':
+			encoded.WriteString(`\\`)
+		case character > 0xFFFF:
+			r1, r2 := utf16.EncodeRune(character)
+			fmt.Fprintf(&encoded, `\u%04x\u%04x`, r1, r2)
+		case character > 127:
 			fmt.Fprintf(&encoded, `\u%04x`, character)
-		} else {
+		default:
 			encoded.WriteByte(byte(character))
 		}
 	}
