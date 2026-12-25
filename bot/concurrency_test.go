@@ -472,6 +472,286 @@ func TestConcurrentLeaderboardRetrieval_SuccessAndRaceSafety(t *testing.T) {
 	}
 }
 
+func TestConcurrentLeaderboardRetrieval_FullCacheHit(t *testing.T) {
+	var httpCalls atomic.Int32
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			httpCalls.Add(1)
+			return nil, errors.New("unexpected HTTP request")
+		}),
+	}
+
+	b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+
+	// Store all 22 levels in cache, including an empty string for level 7.
+	b.skillTestCacheMu.Lock()
+	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
+		if lvl == 7 {
+			b.skillTestCaches[lvl] = ""
+		} else {
+			b.skillTestCaches[lvl] = fmt.Sprintf("cached-level-%d", lvl)
+		}
+	}
+	b.skillTestCacheMu.Unlock()
+
+	got, err := b.concurrentLeaderboardRetrieval(true)
+	if err != nil {
+		t.Fatalf("concurrentLeaderboardRetrieval(true) returned error: %v", err)
+	}
+	if calls := httpCalls.Load(); calls != 0 {
+		t.Errorf("HTTP calls = %d, want 0", calls)
+	}
+	if len(got) != numSkillTestLevels {
+		t.Fatalf("returned %d levels, want %d", len(got), numSkillTestLevels)
+	}
+	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
+		want := fmt.Sprintf("cached-level-%d", lvl)
+		if lvl == 7 {
+			want = ""
+		}
+		val, ok := got[lvl]
+		if !ok {
+			t.Errorf("level %d missing from returned map", lvl)
+			continue
+		}
+		if val != want {
+			t.Errorf("level %d = %q, want %q", lvl, val, want)
+		}
+	}
+
+	// Change the returned map and verify that the internal cache does not change.
+	got[1] = "mutated-1"
+	got[7] = "mutated-7"
+	delete(got, 2)
+
+	b.skillTestCacheMu.RLock()
+	defer b.skillTestCacheMu.RUnlock()
+	if b.skillTestCaches[1] != "cached-level-1" {
+		t.Errorf("cache[1] = %q, want %q", b.skillTestCaches[1], "cached-level-1")
+	}
+	if val, ok := b.skillTestCaches[2]; !ok || val != "cached-level-2" {
+		t.Errorf("cache[2] = (%q, %v), want (%q, true)", val, ok, "cached-level-2")
+	}
+	if val, ok := b.skillTestCaches[7]; !ok || val != "" {
+		t.Errorf("cache[7] = (%q, %v), want (%q, true)", val, ok, "")
+	}
+}
+
+func TestConcurrentLeaderboardRetrieval_PartialCacheHit(t *testing.T) {
+	missingLevels := map[int]bool{3: true, 11: true, 22: true}
+
+	var mu sync.Mutex
+	requested := make(map[int]int)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trimmed := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/guan/pop/"), "/")
+		lvl, err := strconv.Atoi(trimmed)
+		if err != nil {
+			http.Error(w, "bad level", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requested[lvl]++
+		mu.Unlock()
+		fmt.Fprintf(w, "fetched-level-%d", lvl)
+	}))
+	defer srv.Close()
+
+	b := newTestLeaderboardBot(t, srv.Client(), srv.URL+"/guan/pop/")
+
+	// Fill cache for all levels except missingLevels, including an empty-string hit.
+	b.skillTestCacheMu.Lock()
+	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
+		if missingLevels[lvl] {
+			continue
+		}
+		if lvl == 5 {
+			b.skillTestCaches[lvl] = ""
+		} else {
+			b.skillTestCaches[lvl] = fmt.Sprintf("cached-level-%d", lvl)
+		}
+	}
+	b.skillTestCacheMu.Unlock()
+
+	got, err := b.concurrentLeaderboardRetrieval(true)
+	if err != nil {
+		t.Fatalf("concurrentLeaderboardRetrieval(true) returned error: %v", err)
+	}
+	if len(got) != numSkillTestLevels {
+		t.Fatalf("returned %d levels, want %d", len(got), numSkillTestLevels)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requested) != len(missingLevels) {
+		t.Errorf("requested levels = %v, want only %v", requested, missingLevels)
+	}
+	for lvl := range missingLevels {
+		if requested[lvl] != 1 {
+			t.Errorf("requested count for missing level %d = %d, want 1", lvl, requested[lvl])
+		}
+	}
+
+	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
+		var want string
+		switch {
+		case missingLevels[lvl]:
+			want = fmt.Sprintf("fetched-level-%d", lvl)
+		case lvl == 5:
+			want = ""
+		default:
+			want = fmt.Sprintf("cached-level-%d", lvl)
+		}
+		val, ok := got[lvl]
+		if !ok {
+			t.Errorf("level %d missing from returned map", lvl)
+			continue
+		}
+		if val != want {
+			t.Errorf("level %d = %q, want %q", lvl, val, want)
+		}
+	}
+}
+
+func TestConcurrentLeaderboardRetrieval_NilCacheMap(t *testing.T) {
+	var httpCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls.Add(1)
+		trimmed := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/guan/pop/"), "/")
+		fmt.Fprintf(w, "fetched-level-%s", trimmed)
+	}))
+	defer srv.Close()
+
+	b := newTestLeaderboardBot(t, srv.Client(), srv.URL+"/guan/pop/")
+	b.skillTestCacheMu.Lock()
+	b.skillTestCaches = nil
+	b.skillTestCacheMu.Unlock()
+
+	got, err := b.concurrentLeaderboardRetrieval(true)
+	if err != nil {
+		t.Fatalf("concurrentLeaderboardRetrieval(true) with nil cache returned error: %v", err)
+	}
+	if calls := httpCalls.Load(); calls != numSkillTestLevels {
+		t.Errorf("HTTP calls = %d, want %d", calls, numSkillTestLevels)
+	}
+	if len(got) != numSkillTestLevels {
+		t.Fatalf("returned %d levels, want %d", len(got), numSkillTestLevels)
+	}
+	for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
+		want := fmt.Sprintf("fetched-level-%d", lvl)
+		if got[lvl] != want {
+			t.Errorf("level %d = %q, want %q", lvl, got[lvl], want)
+		}
+	}
+}
+
+func TestConcurrentLeaderboardRetrieval_DeterministicErrorOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		cached         bool
+		prepopulateHit bool
+	}{
+		{name: "uncached multi-level failure", cached: false, prepopulateHit: false},
+		{name: "partial cache multi-level failure", cached: true, prepopulateHit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lvl19Done := make(chan struct{})
+			lvl9Done := make(chan struct{})
+			var once19, once9 sync.Once
+
+			httpClient := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					trimmed := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/guan/pop/"), "/")
+					lvl, err := strconv.Atoi(trimmed)
+					if err != nil {
+						return nil, fmt.Errorf("invalid path %q", req.URL.Path)
+					}
+
+					// Complete failing levels in reverse order: 19, then 9, then 2.
+					switch lvl {
+					case 19:
+						once19.Do(func() { close(lvl19Done) })
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Status:     "404 Not Found",
+							Body:       io.NopCloser(strings.NewReader("missing 19")),
+							Header:     make(http.Header),
+						}, nil
+					case 9:
+						<-lvl19Done
+						once9.Do(func() { close(lvl9Done) })
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Status:     "404 Not Found",
+							Body:       io.NopCloser(strings.NewReader("missing 9")),
+							Header:     make(http.Header),
+						}, nil
+					case 2:
+						<-lvl9Done
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Status:     "404 Not Found",
+							Body:       io.NopCloser(strings.NewReader("missing 2")),
+							Header:     make(http.Header),
+						}, nil
+					default:
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Status:     "200 OK",
+							Body:       io.NopCloser(strings.NewReader(fmt.Sprintf("ok-%d", lvl))),
+							Header:     make(http.Header),
+						}, nil
+					}
+				}),
+			}
+
+			b := newTestLeaderboardBot(t, httpClient, "http://example.test/guan/pop/")
+			if tc.prepopulateHit {
+				b.skillTestCacheMu.Lock()
+				for lvl := 1; lvl <= numSkillTestLevels; lvl++ {
+					if lvl == 2 || lvl == 9 || lvl == 19 {
+						continue
+					}
+					b.skillTestCaches[lvl] = fmt.Sprintf("cached-level-%d", lvl)
+				}
+				b.skillTestCacheMu.Unlock()
+			}
+
+			leaderboards, err := b.concurrentLeaderboardRetrieval(tc.cached)
+			if err == nil {
+				t.Fatalf("expected error for failing levels, got nil")
+			}
+			if leaderboards != nil {
+				t.Errorf("leaderboards = %v, want nil on error", leaderboards)
+			}
+
+			lines := strings.Split(err.Error(), "\n")
+			wantPrefixes := []string{"pop level 2:", "pop level 9:", "pop level 19:"}
+			if len(lines) != len(wantPrefixes) {
+				t.Fatalf("error lines = %q, want %d lines", lines, len(wantPrefixes))
+			}
+			for i, prefix := range wantPrefixes {
+				if !strings.HasPrefix(lines[i], prefix) {
+					t.Errorf("error line %d = %q, want prefix %q", i, lines[i], prefix)
+				}
+			}
+
+			var joined interface{ Unwrap() []error }
+			if !errors.As(err, &joined) {
+				t.Fatalf("error %T does not support multi-unwrap", err)
+			}
+			unwrapped := joined.Unwrap()
+			if len(unwrapped) != len(wantPrefixes) {
+				t.Fatalf("unwrapped errors = %d, want %d", len(unwrapped), len(wantPrefixes))
+			}
+			for i, prefix := range wantPrefixes {
+				if !strings.HasPrefix(unwrapped[i].Error(), prefix) {
+					t.Errorf("unwrapped[%d] = %q, want prefix %q", i, unwrapped[i].Error(), prefix)
+				}
+			}
+		})
+	}
+}
+
 func TestEnsureSession_DeduplicatesConcurrentRelogin(t *testing.T) {
 	var loginCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
