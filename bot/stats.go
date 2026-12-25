@@ -281,7 +281,7 @@ func friendErrorMessage(username string, err error) string {
 }
 
 // ensureFriendCached adds username to the friends list and cache if absent.
-// It returns true when already cached, or errInvalidProfile if validation fails.
+// It returns true when already cached, or an error when profile validation or friending fails.
 func (b *Bot) ensureFriendCached(ctx context.Context, username string) (bool, error) {
 	if _, isCached := b.getUserIDFromFriendCache(username); isCached {
 		return true, nil

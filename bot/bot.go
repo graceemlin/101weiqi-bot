@@ -403,6 +403,11 @@ func (b *Bot) Run(ctx context.Context) error {
 	b.runCtx = runCtx
 	b.handlerStopped = false
 	b.handlerMu.Unlock()
+	defer func() {
+		b.handlerMu.Lock()
+		b.runCtx = nil
+		b.handlerMu.Unlock()
+	}()
 
 	session, err := b.newSession(b.cfg.BotToken)
 	if err != nil {
