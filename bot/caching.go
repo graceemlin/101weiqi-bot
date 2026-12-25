@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 func (b *Bot) loadFriendCache() error {
@@ -58,7 +60,7 @@ func (b *Bot) loadFriendCache() error {
 	return nil
 }
 
-func (b *Bot) saveFriendCacheLocked() error {
+func (b *Bot) saveFriendCache(friends map[string]string) error {
 	if b.cfg.CacheFile == "" {
 		return nil
 	}
@@ -84,7 +86,7 @@ func (b *Bot) saveFriendCacheLocked() error {
 
 	// write updated friend information to the temp file
 	friendWriter := bufio.NewWriter(tempFriendCache)
-	for username, userID := range b.cachedFriends {
+	for username, userID := range friends {
 		if _, err := fmt.Fprintf(friendWriter, "%s:%s\n", username, userID); err != nil {
 			_ = tempFriendCache.Close()
 			return fmt.Errorf("writing friend cache entry: %w", err)
@@ -116,13 +118,24 @@ func (b *Bot) getUserIDFromFriendCache(username string) (string, bool) {
 }
 
 func (b *Bot) addToFriendCache(username, userID string) error {
+	b.friendWriteMu.Lock()
+	defer b.friendWriteMu.Unlock()
+
+	var snapshot map[string]string
 	b.friendCacheMu.Lock()
-	defer b.friendCacheMu.Unlock()
 	if b.cachedFriends == nil {
 		b.cachedFriends = make(map[string]string)
 	}
 	b.cachedFriends[username] = userID
-	return b.saveFriendCacheLocked()
+	if b.cfg.CacheFile != "" {
+		snapshot = maps.Clone(b.cachedFriends)
+	}
+	b.friendCacheMu.Unlock()
+
+	if snapshot == nil {
+		return nil
+	}
+	return b.saveFriendCache(snapshot)
 }
 
 func (b *Bot) loadSkillTestCaches() error {
@@ -207,12 +220,24 @@ func (b *Bot) getLocalLeaderboard(popLevel int) (string, bool) {
 	return leaderboardText, found
 }
 
+func (b *Bot) skillTestWriteMutex(popLevel int) *sync.Mutex {
+	if popLevel >= 1 && popLevel <= numSkillTestLevels {
+		return &b.skillTestWriteMu[popLevel]
+	}
+	return &b.skillTestOverflowWriteMu
+}
+
 func (b *Bot) addToSkillTestCache(popLevel int, leaderboardText string) error {
+	writeMu := b.skillTestWriteMutex(popLevel)
+	writeMu.Lock()
+	defer writeMu.Unlock()
+
 	b.skillTestCacheMu.Lock()
-	defer b.skillTestCacheMu.Unlock()
 	if b.skillTestCaches == nil {
 		b.skillTestCaches = make(map[int]string)
 	}
 	b.skillTestCaches[popLevel] = leaderboardText
+	b.skillTestCacheMu.Unlock()
+
 	return b.saveSkillTestCache(popLevel, leaderboardText)
 }

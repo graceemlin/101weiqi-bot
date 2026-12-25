@@ -166,11 +166,16 @@ type Bot struct {
 
 	loginMu sync.Mutex
 
+	// Acquire friendWriteMu before friendCacheMu.
+	friendWriteMu sync.Mutex
 	friendCacheMu sync.RWMutex
 	cachedFriends map[string]string
 
-	skillTestCacheMu sync.RWMutex
-	skillTestCaches  map[int]string
+	// Acquire skillTestWriteMu or skillTestOverflowWriteMu before skillTestCacheMu.
+	skillTestWriteMu         [numSkillTestLevels + 1]sync.Mutex
+	skillTestOverflowWriteMu sync.Mutex
+	skillTestCacheMu         sync.RWMutex
+	skillTestCaches          map[int]string
 
 	graphMu sync.Mutex
 
