@@ -303,3 +303,136 @@ func TestCaching_IgnoresEmptyPopFileAndInitCleansStaleTemps(t *testing.T) {
 		t.Errorf("unrelated temp file %s was removed (stat err=%v)", unrelatedTemp, err)
 	}
 }
+
+func TestInit_Paths(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login/":
+			http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-1", Path: "/"})
+			fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-1">`)
+		case "/wq/login/":
+			http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "sess-1", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("succeeds in memory when CacheDir and CacheFile are empty", func(t *testing.T) {
+		b, err := New(Config{
+			LoginURL:   srv.URL + "/login/",
+			LoginWQURL: srv.URL + "/wq/login/",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		if err := b.Init(); err != nil {
+			t.Fatalf("Init(): %v", err)
+		}
+	})
+
+	t.Run("fails when CacheFile points to a directory", func(t *testing.T) {
+		b, err := New(Config{
+			CacheFile:  t.TempDir(),
+			LoginURL:   srv.URL + "/login/",
+			LoginWQURL: srv.URL + "/wq/login/",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		if err := b.Init(); err == nil || !strings.Contains(err.Error(), "loading friend cache") {
+			t.Fatalf("Init() error = %v, want loading friend cache error", err)
+		}
+	})
+
+	t.Run("fails when CacheDir points to an existing regular file", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		b, err := New(Config{
+			CacheDir:   filePath,
+			LoginURL:   srv.URL + "/login/",
+			LoginWQURL: srv.URL + "/wq/login/",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		if err := b.Init(); err == nil || !strings.Contains(err.Error(), "creating cache directory") {
+			t.Fatalf("Init() error = %v, want creating cache directory error", err)
+		}
+	})
+}
+
+func TestRun_ErrorPaths(t *testing.T) {
+	t.Run("rejects empty bot token", func(t *testing.T) {
+		b, err := New(Config{BotToken: "   "})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		if err := b.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "bot token") {
+			t.Fatalf("Run() error = %v, want bot token error", err)
+		}
+	})
+
+	t.Run("returns session creation error", func(t *testing.T) {
+		b, err := New(Config{BotToken: "tok"})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		b.sessionFactory = func(string) (discordSession, error) {
+			return nil, errors.New("factory boom")
+		}
+		if err := b.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "creating Discord session") {
+			t.Fatalf("Run() error = %v, want creating Discord session error", err)
+		}
+	})
+
+	t.Run("removes handlers when Open fails", func(t *testing.T) {
+		b, err := New(Config{BotToken: "tok"})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		fake := &fakeDiscordSession{openErr: errors.New("gateway down")}
+		b.sessionFactory = func(string) (discordSession, error) { return fake, nil }
+
+		if err := b.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "opening Discord session") {
+			t.Fatalf("Run() error = %v, want opening Discord session error", err)
+		}
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		if fake.removedCount != 2 {
+			t.Errorf("removedCount = %d, want 2", fake.removedCount)
+		}
+	})
+
+	t.Run("returns Close error and ignores late interaction callbacks", func(t *testing.T) {
+		b, err := New(Config{BotToken: "tok"})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		opened := make(chan struct{})
+		fake := &fakeDiscordSession{
+			onOpen:   func() { close(opened) },
+			closeErr: errors.New("close boom"),
+		}
+		b.sessionFactory = func(string) (discordSession, error) { return fake, nil }
+
+		ctx, cancel := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() { errCh <- b.Run(ctx) }()
+
+		<-opened
+		cancel()
+		if err := <-errCh; err == nil || !strings.Contains(err.Error(), "closing Discord session") {
+			t.Fatalf("Run() error = %v, want closing Discord session error", err)
+		}
+
+		// Calling onInteractionCreate after shutdown returns without touching handlerWG.
+		b.onInteractionCreate(nil, makeSlashInteraction("user-1", "help"))
+	})
+}

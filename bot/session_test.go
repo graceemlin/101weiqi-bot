@@ -447,3 +447,103 @@ func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
 		}
 	})
 }
+
+func TestLogin_ErrorPathsAndFormPayload(t *testing.T) {
+	t.Run("rejects nil HTTP client", func(t *testing.T) {
+		b := &Bot{cfg: DefaultConfig()}
+		if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTP client") {
+			t.Fatalf("login() error = %v, want HTTP client error", err)
+		}
+	})
+
+	t.Run("rejects non-200 login page status", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		b, err := New(Config{LoginURL: srv.URL + "/login/", LoginWQURL: srv.URL + "/wq/login/", HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("login() error = %v, want 503 status error", err)
+		}
+	})
+
+	t.Run("rejects missing csrftoken cookie", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-1">`)
+		}))
+		defer srv.Close()
+
+		b, err := New(Config{LoginURL: srv.URL + "/login/", LoginWQURL: srv.URL + "/wq/login/", HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "csrftoken") {
+			t.Fatalf("login() error = %v, want csrftoken error", err)
+		}
+	})
+
+	t.Run("rejects missing csrfmiddlewaretoken input", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-1", Path: "/"})
+			fmt.Fprint(w, `<form></form>`)
+		}))
+		defer srv.Close()
+
+		b, err := New(Config{LoginURL: srv.URL + "/login/", LoginWQURL: srv.URL + "/wq/login/", HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		if err := b.login(context.Background()); err == nil || !strings.Contains(err.Error(), "csrfmiddlewaretoken") {
+			t.Fatalf("login() error = %v, want csrfmiddlewaretoken error", err)
+		}
+	})
+
+	t.Run("sends expected form fields and derived Origin and Referer headers", func(t *testing.T) {
+		var gotForm url.Values
+		var gotOrigin, gotReferer, gotXRW string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/login/":
+				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-val", Path: "/"})
+				fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-val">`)
+			case "/wq/login/":
+				if err := r.ParseForm(); err == nil {
+					gotForm = r.PostForm
+				}
+				gotOrigin = r.Header.Get("Origin")
+				gotReferer = r.Header.Get("Referer")
+				gotXRW = r.Header.Get("X-Requested-With")
+				http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "ok-session", Path: "/"})
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		b, err := New(Config{
+			Username:   "testuser",
+			Password:   "testpass",
+			LoginURL:   srv.URL + "/login/",
+			LoginWQURL: srv.URL + "/wq/login/",
+			HTTPClient: srv.Client(),
+		})
+		if err != nil {
+			t.Fatalf("New(): %v", err)
+		}
+		if err := b.login(context.Background()); err != nil {
+			t.Fatalf("login(): %v", err)
+		}
+		if gotForm.Get("username") != "testuser" || gotForm.Get("password") != "testpass" || gotForm.Get("csrfmiddlewaretoken") != "mid-val" {
+			t.Errorf("unexpected login form: %v", gotForm)
+		}
+		if gotOrigin != srv.URL || gotReferer != srv.URL+"/login/" || gotXRW != "XMLHttpRequest" {
+			t.Errorf("headers = (Origin=%q, Referer=%q, XRW=%q), want (%q, %q, XMLHttpRequest)",
+				gotOrigin, gotReferer, gotXRW, srv.URL, srv.URL+"/login/")
+		}
+	})
+}

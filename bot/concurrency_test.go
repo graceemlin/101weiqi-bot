@@ -779,119 +779,122 @@ func (r *errOnReadCloser) Close() error {
 
 func TestConcurrentLeaderboardRetrieval_FailFastCancelsSiblings(t *testing.T) {
 	t.Run("cancels slow and retrying siblings without context cancel noise", func(t *testing.T) {
-		slowStarted := make(chan struct{})
-		retryStarted := make(chan struct{})
-		var onceSlow, onceRetry sync.Once
-		var slowCanceled atomic.Bool
-		var retryAttempts atomic.Int32
-		var opened, closed atomic.Int32
+		cacheDir := t.TempDir()
+		synctest.Test(t, func(t *testing.T) {
+			slowStarted := make(chan struct{})
+			retryStarted := make(chan struct{})
+			var onceSlow, onceRetry sync.Once
+			var slowCanceled atomic.Bool
+			var retryAttempts atomic.Int32
+			var opened, closed atomic.Int32
 
-		httpClient := &http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				trimmed := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/guan/pop/"), "/")
-				lvl, err := strconv.Atoi(trimmed)
-				if err != nil {
-					return nil, fmt.Errorf("invalid path %q", req.URL.Path)
-				}
+			httpClient := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					trimmed := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/guan/pop/"), "/")
+					lvl, err := strconv.Atoi(trimmed)
+					if err != nil {
+						return nil, fmt.Errorf("invalid path %q", req.URL.Path)
+					}
 
-				switch lvl {
-				case 1:
-					onceSlow.Do(func() { close(slowStarted) })
-					<-req.Context().Done()
-					slowCanceled.Store(true)
-					// Return a non-wrapping cancel error to verify normalization.
-					return nil, errors.New("net/http: request canceled")
-				case 2:
-					retryAttempts.Add(1)
-					onceRetry.Do(func() { close(retryStarted) })
-					opened.Add(1)
-					return &http.Response{
-						StatusCode: http.StatusServiceUnavailable,
-						Status:     "503 Service Unavailable",
-						Body: &trackingBody{
-							reader: strings.NewReader("unavailable"),
-							onDone: func() { closed.Add(1) },
-						},
-						Header: make(http.Header),
-					}, nil
-				case 3:
-					<-slowStarted
-					<-retryStarted
-					opened.Add(1)
-					return &http.Response{
-						StatusCode: http.StatusNotFound,
-						Status:     "404 Not Found",
-						Body: &trackingBody{
-							reader: strings.NewReader("missing 3"),
-							onDone: func() { closed.Add(1) },
-						},
-						Header: make(http.Header),
-					}, nil
-				case 4:
-					<-req.Context().Done()
-					return nil, req.Context().Err()
-				default:
-					opened.Add(1)
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Status:     "200 OK",
-						Body: &trackingBody{
-							reader: strings.NewReader(fmt.Sprintf("ok-%d", lvl)),
-							onDone: func() { closed.Add(1) },
-						},
-						Header: make(http.Header),
-					}, nil
-				}
-			}),
-		}
+					switch lvl {
+					case 1:
+						onceSlow.Do(func() { close(slowStarted) })
+						<-req.Context().Done()
+						slowCanceled.Store(true)
+						// Return a non-wrapping cancel error to test normalization.
+						return nil, errors.New("net/http: request canceled")
+					case 2:
+						retryAttempts.Add(1)
+						onceRetry.Do(func() { close(retryStarted) })
+						opened.Add(1)
+						return &http.Response{
+							StatusCode: http.StatusServiceUnavailable,
+							Status:     "503 Service Unavailable",
+							Body: &trackingBody{
+								reader: strings.NewReader("unavailable"),
+								onDone: func() { closed.Add(1) },
+							},
+							Header: make(http.Header),
+						}, nil
+					case 3:
+						<-slowStarted
+						<-retryStarted
+						opened.Add(1)
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Status:     "404 Not Found",
+							Body: &trackingBody{
+								reader: strings.NewReader("missing 3"),
+								onDone: func() { closed.Add(1) },
+							},
+							Header: make(http.Header),
+						}, nil
+					case 4:
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					default:
+						opened.Add(1)
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Status:     "200 OK",
+							Body: &trackingBody{
+								reader: strings.NewReader(fmt.Sprintf("ok-%d", lvl)),
+								onDone: func() { closed.Add(1) },
+							},
+							Header: make(http.Header),
+						}, nil
+					}
+				}),
+			}
 
-		// Use default context-aware timer sleep with a long retry delay.
-		b, err := New(Config{
-			CacheDir:       t.TempDir(),
-			LeaderboardURL: "http://example.test/guan/pop/",
-			HTTPClient:     httpClient,
-			RetryBaseDelay: 5 * time.Second,
-			RetryMaxDelay:  5 * time.Second,
+			// Use default context-aware timer sleep with a long retry delay.
+			b, err := New(Config{
+				CacheDir:       cacheDir,
+				LeaderboardURL: "http://example.test/guan/pop/",
+				HTTPClient:     httpClient,
+				RetryBaseDelay: 5 * time.Second,
+				RetryMaxDelay:  5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("New(): %v", err)
+			}
+
+			start := time.Now()
+			leaderboards, err := b.concurrentLeaderboardRetrieval(context.Background(), false)
+			elapsed := time.Since(start)
+
+			if elapsed != 0 {
+				t.Errorf("retrieval took %v virtual time, want 0 (immediate sibling cancel)", elapsed)
+			}
+			if err == nil {
+				t.Fatalf("expected error from failing level 3, got nil")
+			}
+			if leaderboards != nil {
+				t.Errorf("leaderboards = %v, want nil on error", leaderboards)
+			}
+			if !slowCanceled.Load() {
+				t.Errorf("slow sibling request context was not canceled")
+			}
+			if got := retryAttempts.Load(); got != 1 {
+				t.Errorf("retrying sibling attempts = %d, want 1", got)
+			}
+			if closed.Load() != opened.Load() {
+				t.Errorf("leaked response bodies: closed=%d, opened=%d", closed.Load(), opened.Load())
+			}
+			if !strings.Contains(err.Error(), "pop level 3:") || !strings.Contains(err.Error(), "404") {
+				t.Errorf("error %q did not report root level 3 404 failure", err.Error())
+			}
+			if errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled") {
+				t.Errorf("error %q included sibling context.Canceled noise", err.Error())
+			}
+			var joined interface{ Unwrap() []error }
+			if !errors.As(err, &joined) {
+				t.Fatalf("error %T does not support multi-unwrap", err)
+			}
+			if unwrapped := joined.Unwrap(); len(unwrapped) != 1 {
+				t.Errorf("unwrapped errors = %d (%v), want 1 root error", len(unwrapped), unwrapped)
+			}
 		})
-		if err != nil {
-			t.Fatalf("New(): %v", err)
-		}
-
-		start := time.Now()
-		leaderboards, err := b.concurrentLeaderboardRetrieval(context.Background(), false)
-		elapsed := time.Since(start)
-
-		if elapsed >= 2*time.Second {
-			t.Errorf("retrieval took %v, want prompt cancel well under 5s backoff", elapsed)
-		}
-		if err == nil {
-			t.Fatalf("expected error from failing level 3, got nil")
-		}
-		if leaderboards != nil {
-			t.Errorf("leaderboards = %v, want nil on error", leaderboards)
-		}
-		if !slowCanceled.Load() {
-			t.Errorf("slow sibling request context was not canceled")
-		}
-		if got := retryAttempts.Load(); got != 1 {
-			t.Errorf("retrying sibling attempts = %d, want 1", got)
-		}
-		if closed.Load() != opened.Load() {
-			t.Errorf("leaked response bodies: closed=%d, opened=%d", closed.Load(), opened.Load())
-		}
-		if !strings.Contains(err.Error(), "pop level 3:") || !strings.Contains(err.Error(), "404") {
-			t.Errorf("error %q should report root level 3 404 failure", err.Error())
-		}
-		if errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled") {
-			t.Errorf("error %q should not include sibling context.Canceled noise", err.Error())
-		}
-		var joined interface{ Unwrap() []error }
-		if !errors.As(err, &joined) {
-			t.Fatalf("error %T does not support multi-unwrap", err)
-		}
-		if unwrapped := joined.Unwrap(); len(unwrapped) != 1 {
-			t.Errorf("unwrapped errors = %d (%v), want 1 root error", len(unwrapped), unwrapped)
-		}
 	})
 
 	t.Run("all-canceled custom transport surfaces context.Canceled", func(t *testing.T) {
