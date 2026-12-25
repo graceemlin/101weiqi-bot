@@ -390,38 +390,60 @@ func (b *Bot) addFriendRemote(ctx context.Context, username string) error {
 	return errSessionExpired
 }
 
-// ensureUserFriended adds username to the friends list and cache if absent.
+const selfLookupMessage = "You can see your own stats at https://www.101weiqi.com/guan/"
+
+func friendErrorMessage(username string, err error) string {
+	switch {
+	case errors.Is(err, errFollowLimitReached):
+		return "Hourly limit for adding new 101weiqi users reached. Please try again later."
+	case errors.Is(err, errSessionExpired):
+		return "the cookies aren't cookie-ing, please fix me :("
+	case errors.Is(err, errProfileNotFound):
+		return fmt.Sprintf("101weiqi profile for the user \"%s\" not found. Please check spelling/capitalization.", username)
+	case errors.Is(err, errProfileIDAbsent):
+		return fmt.Sprintf("Could not read profile ID for \"%s\".", username)
+	case errors.Is(err, errInvalidProfile):
+		return "Error fetching profile."
+	default:
+		return fmt.Sprintf("Error adding %s to friends list. Please try again later.", username)
+	}
+}
+
+// ensureFriendCached adds username to the friends list and cache if absent.
 // It returns true when already cached, or errInvalidProfile if validation fails.
-func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username string) (bool, error) {
+func (b *Bot) ensureFriendCached(ctx context.Context, username string) (bool, error) {
 	if _, isCached := b.getUserIDFromFriendCache(username); isCached {
 		return true, nil
 	}
-	// disallow self-lookup
 	if username == b.cfg.Username {
-		_ = sendChannelMessage(session, message.ChannelID, "You can see your own stats at https://www.101weiqi.com/guan/")
 		return false, errInvalidProfile
 	}
 
 	_, err := b.friendFlight.Do(ctx, b.baseContext(), "friend:"+username, b.cfg.CommandTimeout, func(sharedCtx context.Context) (struct{}, error) {
 		return struct{}{}, b.addFriendRemote(sharedCtx, username)
 	})
+	if err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+// ensureUserFriended adds username to the friends list and cache if absent
+// and reports failures to the legacy Discord channel sender.
+func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.MessageCreate, session discordSender, username string) (bool, error) {
+	if username == b.cfg.Username {
+		if _, isCached := b.getUserIDFromFriendCache(username); !isCached {
+			_ = sendChannelMessage(session, message.ChannelID, selfLookupMessage)
+			return false, errInvalidProfile
+		}
+	}
+	wasCached, err := b.ensureFriendCached(ctx, username)
 	if err == nil {
-		return false, nil
+		return wasCached, nil
 	}
 
-	switch {
-	case errors.Is(err, errFollowLimitReached):
-		log.Printf("Follow quota reached while adding %q: %v", username, err)
-		_ = sendChannelMessage(session, message.ChannelID, "Hourly limit for adding new 101weiqi users reached. Please try again later.")
-	case errors.Is(err, errSessionExpired):
-		log.Printf("Error refreshing 101weiqi session while adding %q: %v", username, err)
-		_ = sendChannelMessage(session, message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
-	case errors.Is(err, errInvalidProfile):
-		b.reportProfileError(message, session, username, err)
-	default:
-		log.Printf("Error friending user %q: %v", username, err)
-		_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
-	}
+	log.Printf("Error preparing user %q: %v", username, err)
+	_ = sendChannelMessage(session, message.ChannelID, friendErrorMessage(username, err))
 	return false, err
 }
 
@@ -643,18 +665,6 @@ func (b *Bot) fetchProfilePage(ctx context.Context, username string) (profilePag
 	}
 	page.csrfMiddlewareToken, page.hasCSRFMiddlewareToken = htmlDocument.Find("[name=csrfmiddlewaretoken]").Attr("value")
 	return page, nil
-}
-
-func (b *Bot) reportProfileError(message *discordgo.MessageCreate, session discordSender, username string, err error) {
-	log.Printf("Error validating profile for %q: %v", username, err)
-	switch {
-	case errors.Is(err, errProfileNotFound):
-		_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("101weiqi profile for the user \"%s\" not found. Please check spelling/capitalization.", username))
-	case errors.Is(err, errProfileIDAbsent):
-		_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Could not read profile ID for \"%s\".", username))
-	default:
-		_ = sendChannelMessage(session, message.ChannelID, "Error fetching profile.")
-	}
 }
 
 var popLevelLabels = [numSkillTestLevels]string{"15K", "14K", "13K", "12K", "11K", "10K", "9K", "8K", "7K", "6K", "5K", "4K", "3K", "2K", "1K", "1D", "2D", "3D", "4D", "5D", "6D", "7D"}

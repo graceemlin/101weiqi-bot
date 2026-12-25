@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"image/color"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -208,12 +209,72 @@ func (b *Bot) writeHistogramFile(data []byte) error {
 	return nil
 }
 
-func (b *Bot) createAndSendGraph(statArray *[numSkillTestLevels + 1]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session discordSender) error {
+func histogramContentType(format string) string {
+	switch format {
+	case "png":
+		return "image/png"
+	case "svg":
+		return "image/svg+xml"
+	case "jpg", "jpeg":
+		return "image/jpeg"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+func histogramAttachmentName(username string, index int, baseName string) string {
+	ext := filepath.Ext(baseName)
+	if ext == "" {
+		ext = ".png"
+	}
+	var slug strings.Builder
+	for _, r := range username {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			slug.WriteRune(r)
+		}
+		if slug.Len() >= 32 {
+			break
+		}
+	}
+	if slug.Len() == 0 {
+		if index > 0 {
+			return fmt.Sprintf("user%d_histogram%s", index, ext)
+		}
+		return baseName
+	}
+	if index > 0 {
+		return fmt.Sprintf("%s_%d_histogram%s", slug.String(), index, ext)
+	}
+	return fmt.Sprintf("%s_histogram%s", slug.String(), ext)
+}
+
+func (b *Bot) renderAndSaveGraph(statArray *[numSkillTestLevels + 1]Statistic, username string, fillType FillType) ([]byte, error) {
 	imgBytes, err := b.renderGraph(statArray, username, fillType)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := b.writeHistogramFile(imgBytes); err != nil {
+		log.Printf("Warning: failed to write histogram file %q: %v", b.cfg.HistogramFile, err)
+	}
+	return imgBytes, nil
+}
+
+func (b *Bot) buildHistogramFile(statArray *[numSkillTestLevels + 1]Statistic, username string, fillType FillType, index int) (*discordgo.File, error) {
+	imgBytes, err := b.renderAndSaveGraph(statArray, username, fillType)
+	if err != nil {
+		return nil, err
+	}
+	baseName, format := b.histogramNameAndFormat()
+	return &discordgo.File{
+		Name:        histogramAttachmentName(username, index, baseName),
+		ContentType: histogramContentType(format),
+		Reader:      bytes.NewReader(imgBytes),
+	}, nil
+}
+
+func (b *Bot) createAndSendGraph(statArray *[numSkillTestLevels + 1]Statistic, username string, fillType FillType, message *discordgo.MessageCreate, session discordSender) error {
+	imgBytes, err := b.renderAndSaveGraph(statArray, username, fillType)
+	if err != nil {
 		return err
 	}
 	filename, _ := b.histogramNameAndFormat()

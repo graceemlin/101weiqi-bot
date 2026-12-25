@@ -319,7 +319,7 @@ func TestCreateAndSendGraph_CreatesParentDirAndRespectsExtension(t *testing.T) {
 	})
 }
 
-func TestCreateAndSendGraph_WriteErrorAbortsBeforeSend(t *testing.T) {
+func TestCreateAndSendGraph_DiskWriteErrorStillReturnsAttachment(t *testing.T) {
 	t.Run("parent path is a regular file", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		blocker := filepath.Join(tmpDir, "not-a-dir")
@@ -333,16 +333,22 @@ func TestCreateAndSendGraph_WriteErrorAbortsBeforeSend(t *testing.T) {
 		}
 
 		stats := makeGraphTestStats(10)
-		sender := &graphTestSender{}
-		if err := b.createAndSendGraph(&stats, "alice", FillStandard, makeGraphTestMessage("chan-1"), sender); err == nil {
-			t.Fatalf("expected write error, got nil")
+		if err := b.writeHistogramFile([]byte("png")); err == nil {
+			t.Fatalf("expected direct writeHistogramFile error, got nil")
 		}
-		if len(sender.uploads) != 0 {
-			t.Errorf("expected ChannelFileSend not to be called on write error, got %d uploads", len(sender.uploads))
+		sender := &graphTestSender{}
+		if err := b.createAndSendGraph(&stats, "alice", FillStandard, makeGraphTestMessage("chan-1"), sender); err != nil {
+			t.Fatalf("createAndSendGraph() error = %v, want nil when disk write fails", err)
+		}
+		if len(sender.uploads) != 1 {
+			t.Fatalf("got %d uploads, want 1", len(sender.uploads))
+		}
+		if _, err := png.Decode(bytes.NewReader(sender.uploads[0].data)); err != nil {
+			t.Errorf("uploaded payload is not valid PNG: %v", err)
 		}
 	})
 
-	t.Run("target path is a directory cleans up temp file", func(t *testing.T) {
+	t.Run("target path is a directory cleans up temp file and still attaches PNG", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		targetDir := filepath.Join(tmpDir, "histogram.png")
 		if err := os.Mkdir(targetDir, 0o755); err != nil {
@@ -355,12 +361,19 @@ func TestCreateAndSendGraph_WriteErrorAbortsBeforeSend(t *testing.T) {
 		}
 
 		stats := makeGraphTestStats(10)
-		sender := &graphTestSender{}
-		if err := b.createAndSendGraph(&stats, "alice", FillStandard, makeGraphTestMessage("chan-1"), sender); err == nil {
-			t.Fatalf("expected rename error, got nil")
+		if err := b.writeHistogramFile([]byte("png")); err == nil {
+			t.Fatalf("expected direct writeHistogramFile rename error, got nil")
 		}
-		if len(sender.uploads) != 0 {
-			t.Errorf("expected ChannelFileSend not to be called on rename error, got %d uploads", len(sender.uploads))
+		file, err := b.buildHistogramFile(&stats, "alice", FillStandard, 0)
+		if err != nil {
+			t.Fatalf("buildHistogramFile() error = %v, want nil when disk write fails", err)
+		}
+		raw, err := io.ReadAll(file.Reader)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if _, err := png.Decode(bytes.NewReader(raw)); err != nil {
+			t.Errorf("attachment is not valid PNG: %v", err)
 		}
 
 		entries, err := os.ReadDir(tmpDir)
@@ -501,4 +514,45 @@ func TestCompletionTimeTicks_BoundsAndEdgeCases(t *testing.T) {
 			t.Errorf("rendered image is not a valid PNG: %v", err)
 		}
 	})
+}
+
+func TestHistogramAttachmentHelpers(t *testing.T) {
+	if got := histogramAttachmentName("alice", 0, "histogram.png"); got != "alice_histogram.png" {
+		t.Errorf("got %q, want alice_histogram.png", got)
+	}
+	if got := histogramAttachmentName("alice", 1, "histogram.png"); got != "alice_1_histogram.png" {
+		t.Errorf("got %q, want alice_1_histogram.png", got)
+	}
+	if got := histogramAttachmentName("围棋", 0, "histogram.png"); got != "histogram.png" {
+		t.Errorf("got %q, want histogram.png", got)
+	}
+	if got := histogramAttachmentName("围棋", 2, "chart.svg"); got != "user2_histogram.svg" {
+		t.Errorf("got %q, want user2_histogram.svg", got)
+	}
+	if got := histogramContentType("png"); got != "image/png" {
+		t.Errorf("got %q, want image/png", got)
+	}
+	if got := histogramContentType("svg"); got != "image/svg+xml" {
+		t.Errorf("got %q, want image/svg+xml", got)
+	}
+
+	b, err := New(Config{})
+	if err != nil {
+		t.Fatalf("New(): %v", err)
+	}
+	stats := makeGraphTestStats(15)
+	file, err := b.buildHistogramFile(&stats, "alice", FillWinner, 1)
+	if err != nil {
+		t.Fatalf("buildHistogramFile(): %v", err)
+	}
+	if file.Name != "alice_1_histogram.png" || file.ContentType != "image/png" {
+		t.Errorf("file = (%q, %q), want (alice_1_histogram.png, image/png)", file.Name, file.ContentType)
+	}
+	raw, err := io.ReadAll(file.Reader)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(raw)); err != nil {
+		t.Errorf("file reader is not valid PNG: %v", err)
+	}
 }
