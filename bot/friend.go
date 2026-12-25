@@ -8,8 +8,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"github.com/PuerkitoBio/goquery"
 )
 
 // ActionType defines friend operations on 101weiqi.
@@ -50,40 +48,21 @@ func (b *Bot) findCookieValue(resp *http.Response, name string) string {
 }
 
 func (b *Bot) friend(action ActionType, username, targetUserID string) error {
+	page, err := b.fetchProfilePage(username)
+	if err != nil {
+		return err
+	}
+	return b.friendWithCSRF(action, username, targetUserID, page)
+}
+
+func (b *Bot) friendWithCSRF(action ActionType, username, targetUserID string, page profilePage) error {
 	if b.client == nil {
 		return errors.New("HTTP client is not initialized")
 	}
-
-	// construct friend URL
-	friendURL := b.profileURLFor(username)
-
-	// GET friend profile
-	response, err := b.client.Get(friendURL)
-	if err != nil {
-		return fmt.Errorf("fetching profile page for %s: %w", username, err)
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, response.Body)
-		return fmt.Errorf("profile page for %s returned status %d %s", username, response.StatusCode, response.Status)
-	}
-
-	// find csrftoken
-	csrfToken := b.findCookieValue(response, "csrftoken")
-	if csrfToken == "" {
+	if page.csrfToken == "" {
 		return fmt.Errorf("csrftoken not found on %s's profile page", username)
 	}
-
-	// parse friend profile HTML
-	htmlDocument, err := goquery.NewDocumentFromReader(response.Body)
-	if err != nil {
-		return fmt.Errorf("parsing profile HTML for %s: %w", username, err)
-	}
-
-	// extract the csrfmiddlewaretoken
-	csrfMiddlewareToken, found := htmlDocument.Find("[name=csrfmiddlewaretoken]").Attr("value")
-	if !found {
+	if !page.hasCSRFMiddlewareToken {
 		return fmt.Errorf("could not parse csrfmiddlewaretoken on %s's profile page", username)
 	}
 
@@ -91,7 +70,7 @@ func (b *Bot) friend(action ActionType, username, targetUserID string) error {
 	formData := url.Values{
 		"userid":              {targetUserID},
 		"attion":              {strconv.Itoa(int(action))},
-		"csrfmiddlewaretoken": {csrfMiddlewareToken},
+		"csrfmiddlewaretoken": {page.csrfMiddlewareToken},
 	}
 
 	// construct friend POST request
@@ -115,6 +94,9 @@ func (b *Bot) friend(action ActionType, username, targetUserID string) error {
 	// send friend POST request
 	postResponse, err := b.client.Do(friendRequest)
 	if err != nil {
+		if postResponse != nil && postResponse.Body != nil {
+			postResponse.Body.Close()
+		}
 		return fmt.Errorf("friend POST request failed: %w", err)
 	}
 	defer postResponse.Body.Close()
