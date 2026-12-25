@@ -22,6 +22,7 @@ import (
 type fakeSender struct {
 	mu       sync.Mutex
 	messages []string
+	sends    []*discordgo.MessageSend
 	files    []sentFile
 }
 
@@ -31,11 +32,12 @@ type sentFile struct {
 	size      int
 }
 
-func (f *fakeSender) ChannelMessageSend(channelID, content string, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+func (f *fakeSender) ChannelMessageSendComplex(channelID string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.messages = append(f.messages, content)
-	return &discordgo.Message{ChannelID: channelID, Content: content}, nil
+	f.messages = append(f.messages, data.Content)
+	f.sends = append(f.sends, data)
+	return &discordgo.Message{ChannelID: channelID, Content: data.Content}, nil
 }
 
 func (f *fakeSender) ChannelFileSend(channelID, name string, r io.Reader, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
@@ -702,7 +704,7 @@ func TestHandleMessage_CompareOrchestration(t *testing.T) {
 
 		sender := &fakeSender{}
 		b.handleMessage(sender, "bot-id", makeMessage("user-1", "!compare alice bob fg"))
-		if len(sender.messages) != 1 || sender.messages[0] != "Usage: !compare <101weiqi_username> <101weiqi_username> <flag>" {
+		if len(sender.messages) != 1 || sender.messages[0] != "Usage: !compare <101weiqi_username> <101weiqi_username> [-ftg]" {
 			t.Errorf("unexpected usage message: %v", sender.messages)
 		}
 	})

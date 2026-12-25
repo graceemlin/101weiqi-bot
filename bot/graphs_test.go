@@ -29,8 +29,8 @@ type graphTestSender struct {
 	onFileSend func(channelID, name string, data []byte) error
 }
 
-func (s *graphTestSender) ChannelMessageSend(channelID, content string, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
-	return &discordgo.Message{ChannelID: channelID, Content: content}, nil
+func (s *graphTestSender) ChannelMessageSendComplex(channelID string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+	return &discordgo.Message{ChannelID: channelID, Content: data.Content}, nil
 }
 
 func (s *graphTestSender) ChannelFileSend(channelID, name string, r io.Reader, _ ...discordgo.RequestOption) (*discordgo.Message, error) {

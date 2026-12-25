@@ -99,16 +99,17 @@ func parseCommandFlags(flag string) (commandFlags, error) {
 }
 
 func sendFlagError(session discordSender, channelID, usage string, err error) {
-	session.ChannelMessageSend(channelID, usage)
+	parts := []string{usage}
 	var parseErr *flagParseError
 	if errors.As(err, &parseErr) {
 		if parseErr.invalid {
-			session.ChannelMessageSend(channelID, "Valid flags only please.\n")
+			parts = append(parts, "Valid flags only please.")
 		}
 		if parseErr.duplicate {
-			session.ChannelMessageSend(channelID, "Duplicate flags are not allowed!\n")
+			parts = append(parts, "Duplicate flags are not allowed!")
 		}
 	}
+	_ = sendChannelMessage(session, channelID, strings.Join(parts, "\n"))
 }
 
 func formatProfileStats(username string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData, error) {
@@ -333,7 +334,7 @@ func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.Message
 	}
 	// disallow self-lookup
 	if username == b.cfg.Username {
-		session.ChannelMessageSend(message.ChannelID, "You can see your own stats at https://www.101weiqi.com/guan/")
+		_ = sendChannelMessage(session, message.ChannelID, "You can see your own stats at https://www.101weiqi.com/guan/")
 		return false, errInvalidProfile
 	}
 
@@ -347,15 +348,15 @@ func (b *Bot) ensureUserFriended(ctx context.Context, message *discordgo.Message
 	switch {
 	case errors.Is(err, errFollowLimitReached):
 		log.Printf("Follow quota reached while adding %s: %v", username, err)
-		session.ChannelMessageSend(message.ChannelID, "Hourly limit for adding new 101weiqi users reached. Please try again later.")
+		_ = sendChannelMessage(session, message.ChannelID, "Hourly limit for adding new 101weiqi users reached. Please try again later.")
 	case errors.Is(err, errSessionExpired):
 		log.Printf("Error refreshing 101weiqi session while adding %s: %v", username, err)
-		session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
+		_ = sendChannelMessage(session, message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
 	case errors.Is(err, errInvalidProfile):
 		b.reportProfileError(message, session, username, err)
 	default:
 		log.Printf("Error friending user %s: %v", username, err)
-		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
+		_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Error adding %s to friends list. Please try again later.", username))
 	}
 	return false, err
 }
@@ -366,7 +367,7 @@ func (b *Bot) getProfileStats(ctx context.Context, message *discordgo.MessageCre
 		return
 	}
 
-	const profileUsage = "Usage: !profile <101weiqi_username> <flag>"
+	const profileUsage = "Usage: !profile <101weiqi_username> [-ftg]"
 
 	var flags commandFlags
 	if len(parts) == 3 {
@@ -377,7 +378,7 @@ func (b *Bot) getProfileStats(ctx context.Context, message *discordgo.MessageCre
 			return
 		}
 	} else if len(parts) != 2 {
-		session.ChannelMessageSend(message.ChannelID, profileUsage)
+		_ = sendChannelMessage(session, message.ChannelID, profileUsage)
 		return
 	}
 
@@ -395,38 +396,37 @@ func (b *Bot) getProfileStats(ctx context.Context, message *discordgo.MessageCre
 	// print loading message
 	if flags.forceInvalidation {
 		invalidationMessage := fmt.Sprintf("Fetching updated Skill Test Results for %s.", username)
-		session.ChannelMessageSend(message.ChannelID, invalidationMessage)
+		_ = sendChannelMessage(session, message.ChannelID, invalidationMessage)
 		cached = false
 	} else if !cached {
 		loadingMessage := fmt.Sprintf("Fetching Skill Test Results for %s.", username)
-		session.ChannelMessageSend(message.ChannelID, loadingMessage)
+		_ = sendChannelMessage(session, message.ChannelID, loadingMessage)
 	}
 
 	// load leaderboard information
 	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(ctx, cached)
 	if err != nil {
 		log.Printf("Error retrieving leaderboards for %s: %v", username, err)
-		session.ChannelMessageSend(message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
+		_ = sendChannelMessage(session, message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
 		return
 	}
 
 	formatted, userData, err := formatProfileStats(username, popToCachedLeaderboardText, flags.truncateResults)
 	if err != nil {
 		log.Printf("Error formatting profile stats for %s: %v", username, err)
-		session.ChannelMessageSend(message.ChannelID, "Error formatting skill test results.")
+		_ = sendChannelMessage(session, message.ChannelID, "Error formatting skill test results.")
 		return
 	}
 
 	// print result
-	if _, err := session.ChannelMessageSend(message.ChannelID, formatted); err != nil {
-		log.Println("Error printing results:", err)
+	if err := sendChannelMessage(session, message.ChannelID, formatted); err != nil {
 		return
 	}
 
 	if flags.makeGraph {
 		if err := b.createAndSendGraph(&userData.userStats, username, FillStandard, message, session); err != nil {
 			log.Printf("Error generating/sending histogram for %s: %v", username, err)
-			session.ChannelMessageSend(message.ChannelID, "Error generating histogram.")
+			_ = sendChannelMessage(session, message.ChannelID, "Error generating histogram.")
 		}
 	}
 }
@@ -437,7 +437,7 @@ func (b *Bot) getComparisonStats(ctx context.Context, message *discordgo.Message
 		return
 	}
 
-	const compareUsage = "Usage: !compare <101weiqi_username> <101weiqi_username> <flag>"
+	const compareUsage = "Usage: !compare <101weiqi_username> <101weiqi_username> [-ftg]"
 
 	var flags commandFlags
 	if len(parts) == 4 {
@@ -448,7 +448,7 @@ func (b *Bot) getComparisonStats(ctx context.Context, message *discordgo.Message
 			return
 		}
 	} else if len(parts) != 3 {
-		session.ChannelMessageSend(message.ChannelID, compareUsage)
+		_ = sendChannelMessage(session, message.ChannelID, compareUsage)
 		return
 	}
 
@@ -461,7 +461,7 @@ func (b *Bot) getComparisonStats(ctx context.Context, message *discordgo.Message
 		wasCached, err := b.ensureUserFriended(ctx, message, session, username)
 		if err != nil {
 			if errors.Is(err, errInvalidProfile) {
-				session.ChannelMessageSend(message.ChannelID, "Please try again with two valid 101weiqi usernames")
+				_ = sendChannelMessage(session, message.ChannelID, "Please try again with two valid 101weiqi usernames")
 			}
 			return
 		}
@@ -474,41 +474,40 @@ func (b *Bot) getComparisonStats(ctx context.Context, message *discordgo.Message
 	// send loading messages
 	if flags.forceInvalidation {
 		invalidationMessage := fmt.Sprintf("Fetching updated Skill Test Comparison for %s vs %s.", username1, username2)
-		session.ChannelMessageSend(message.ChannelID, invalidationMessage)
+		_ = sendChannelMessage(session, message.ChannelID, invalidationMessage)
 		cached = false
 	} else if !cached {
 		loadingMessage := fmt.Sprintf("Fetching Skill Test Comparison for %s vs %s.", username1, username2)
-		session.ChannelMessageSend(message.ChannelID, loadingMessage)
+		_ = sendChannelMessage(session, message.ChannelID, loadingMessage)
 	}
 
 	popToCachedLeaderboardText, err := b.concurrentLeaderboardRetrieval(ctx, cached)
 	if err != nil {
 		log.Printf("Error retrieving leaderboards for %s vs %s: %v", username1, username2, err)
-		session.ChannelMessageSend(message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
+		_ = sendChannelMessage(session, message.ChannelID, "Error fetching skill test leaderboards. Please try again later.")
 		return
 	}
 
 	formatted, user1Data, user2Data, err := formatComparisonStats(username1, username2, popToCachedLeaderboardText, flags.truncateResults)
 	if err != nil {
 		log.Printf("Error formatting comparison stats for %s vs %s: %v", username1, username2, err)
-		session.ChannelMessageSend(message.ChannelID, "Error formatting skill test comparison.")
+		_ = sendChannelMessage(session, message.ChannelID, "Error formatting skill test comparison.")
 		return
 	}
 
 	// print result
-	if _, err := session.ChannelMessageSend(message.ChannelID, formatted); err != nil {
-		log.Println("Error printing results:", err)
+	if err := sendChannelMessage(session, message.ChannelID, formatted); err != nil {
 		return
 	}
 
 	if flags.makeGraph {
 		if err := b.createAndSendGraph(&user1Data.userStats, username1, FillStandard, message, session); err != nil {
 			log.Printf("Error generating/sending histogram for %s: %v", username1, err)
-			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username1))
+			_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username1))
 		}
 		if err := b.createAndSendGraph(&user2Data.userStats, username2, FillStandard, message, session); err != nil {
 			log.Printf("Error generating/sending histogram for %s: %v", username2, err)
-			session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username2))
+			_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Error generating histogram for %s.", username2))
 		}
 	}
 }
@@ -625,11 +624,11 @@ func (b *Bot) reportProfileError(message *discordgo.MessageCreate, session disco
 	log.Printf("Error validating profile for %s: %v", username, err)
 	switch {
 	case errors.Is(err, errProfileNotFound):
-		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("101weiqi profile for the user \"%s\" not found. Please check spelling/capitalization.", username))
+		_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("101weiqi profile for the user \"%s\" not found. Please check spelling/capitalization.", username))
 	case errors.Is(err, errProfileIDAbsent):
-		session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Could not read profile ID for \"%s\".", username))
+		_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Could not read profile ID for \"%s\".", username))
 	default:
-		session.ChannelMessageSend(message.ChannelID, "Error fetching profile.")
+		_ = sendChannelMessage(session, message.ChannelID, "Error fetching profile.")
 	}
 }
 

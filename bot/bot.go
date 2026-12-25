@@ -225,7 +225,7 @@ func (c Config) withDefaults() (Config, error) {
 }
 
 type discordSender interface {
-	ChannelMessageSend(channelID, content string, options ...discordgo.RequestOption) (*discordgo.Message, error)
+	ChannelMessageSendComplex(channelID string, data *discordgo.MessageSend, options ...discordgo.RequestOption) (*discordgo.Message, error)
 	ChannelFileSend(channelID, name string, r io.Reader, options ...discordgo.RequestOption) (*discordgo.Message, error)
 }
 
@@ -637,7 +637,7 @@ func (b *Bot) handleMessage(session discordSender, botUserID string, message *di
 }
 
 func (b *Bot) handleMessageContext(ctx context.Context, session discordSender, botUserID string, message *discordgo.MessageCreate) {
-	if message == nil || message.Author == nil {
+	if message == nil || message.Author == nil || message.Author.Bot {
 		return
 	}
 
@@ -653,31 +653,23 @@ func (b *Bot) handleMessageContext(ctx context.Context, session discordSender, b
 
 	switch fields[0] {
 	case "!help":
-		if _, err := session.ChannelMessageSend(message.ChannelID, b.cfg.HelpMessage); err != nil {
-			log.Println("Error sending help message:", err)
-		}
+		_ = sendChannelMessage(session, message.ChannelID, b.cfg.HelpMessage)
 		return
 	case "!profile", "!compare":
 		if remaining, ok := b.checkUserCooldown(message.Author.ID); !ok {
 			wait := max(remaining.Round(time.Second), time.Second)
-			if _, sendErr := session.ChannelMessageSend(message.ChannelID, fmt.Sprintf("Please wait %v before running another command.", wait)); sendErr != nil {
-				log.Println("Error sending cooldown message:", sendErr)
-			}
+			_ = sendChannelMessage(session, message.ChannelID, fmt.Sprintf("Please wait %v before running another command.", wait))
 			return
 		}
 		if !b.acquireCommandSlot() {
-			if _, sendErr := session.ChannelMessageSend(message.ChannelID, "Bot is busy. Please try again in a moment."); sendErr != nil {
-				log.Println("Error sending busy message:", sendErr)
-			}
+			_ = sendChannelMessage(session, message.ChannelID, "Bot is busy. Please try again in a moment.")
 			return
 		}
 		defer b.releaseCommandSlot()
 
 		if err := b.ensureSession(ctx); err != nil {
 			log.Println("Error refreshing 101weiqi session:", err)
-			if _, sendErr := session.ChannelMessageSend(message.ChannelID, "the cookies aren't cookie-ing, please fix me :("); sendErr != nil {
-				log.Println("Error sending session failure message:", sendErr)
-			}
+			_ = sendChannelMessage(session, message.ChannelID, "the cookies aren't cookie-ing, please fix me :(")
 			return
 		}
 	default:
