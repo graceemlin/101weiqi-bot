@@ -31,6 +31,41 @@ func TestLoadConfig(t *testing.T) {
 		if cfg.RetryBaseDelay <= 0 || cfg.RetryMaxDelay < cfg.RetryBaseDelay {
 			t.Errorf("unexpected retry defaults: base=%v max=%v", cfg.RetryBaseDelay, cfg.RetryMaxDelay)
 		}
+		if cfg.GuildID != "" || cfg.DisableCommandSync {
+			t.Errorf("unexpected command sync defaults: guild=%q disable=%v", cfg.GuildID, cfg.DisableCommandSync)
+		}
+	})
+
+	t.Run("parses optional guild and command sync flags", func(t *testing.T) {
+		for _, tc := range []struct {
+			raw  string
+			want bool
+		}{
+			{"1", true},
+			{"true", true},
+			{" TRUE ", true},
+			{"0", false},
+			{"false", false},
+			{"", false},
+		} {
+			env := map[string]string{
+				envDiscordBotToken:       "tok",
+				envWeiqiUsername:         "user",
+				envWeiqiPassword:         "pass",
+				envDiscordGuildID:        "  987654  ",
+				envDiscordDisableCmdSync: tc.raw,
+			}
+			cfg, err := loadConfig(func(k string) string { return env[k] })
+			if err != nil {
+				t.Fatalf("loadConfig(%q) error: %v", tc.raw, err)
+			}
+			if cfg.GuildID != "987654" {
+				t.Errorf("GuildID = %q, want 987654", cfg.GuildID)
+			}
+			if cfg.DisableCommandSync != tc.want {
+				t.Errorf("DisableCommandSync(%q) = %v, want %v", tc.raw, cfg.DisableCommandSync, tc.want)
+			}
+		}
 	})
 
 	t.Run("reports all missing required env vars", func(t *testing.T) {

@@ -66,6 +66,10 @@ type Config struct {
 	// HelpMessage is the text sent in response to !help.
 	// If empty, DefaultConfig populates a standard usage message.
 	HelpMessage string
+	// GuildID restricts slash command registration to one Discord guild when non-empty.
+	GuildID string
+	// DisableCommandSync skips slash command registration on Ready when true.
+	DisableCommandSync bool
 
 	// AttentionURL is the 101weiqi friend request endpoint URL.
 	AttentionURL string
@@ -281,6 +285,9 @@ type Bot struct {
 	leaderboardFlight singleFlight[map[int]string]
 	friendFlight      singleFlight[struct{}]
 
+	commandSyncMu  sync.Mutex
+	commandsSynced bool
+
 	handlerMu      sync.Mutex
 	handlerStopped bool
 	runCtx         context.Context
@@ -408,11 +415,13 @@ func (b *Bot) Run(ctx context.Context) error {
 		return fmt.Errorf("creating Discord session: %w", err)
 	}
 
+	removeReady := session.AddHandler(b.onReady)
 	removeHandler := session.AddHandler(b.newMessage)
 	session.SetIntents(discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentsMessageContent)
 
 	if err := session.Open(); err != nil {
 		removeHandler()
+		removeReady()
 		return fmt.Errorf("opening Discord session: %w", err)
 	}
 
@@ -421,6 +430,7 @@ func (b *Bot) Run(ctx context.Context) error {
 
 	// Remove handlers and close the session before waiting so no new handler enters handlerWG.
 	removeHandler()
+	removeReady()
 	closeErr := session.Close()
 
 	b.handlerMu.Lock()
