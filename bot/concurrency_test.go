@@ -163,6 +163,15 @@ func TestLeaderboardRetryDelay_ExponentialBackoffJitterAndRetryAfter(t *testing.
 	if got := b.leaderboardRetryDelay(1, 30*time.Second); got != 1*time.Second {
 		t.Errorf("retryAfter 30s = %v, want capped 1s", got)
 	}
+
+	b.randFloat64 = func() float64 { return -0.5 }
+	if got := b.leaderboardRetryDelay(1, 0); got != 50*time.Millisecond {
+		t.Errorf("attempt 1 (rand=-0.5) = %v, want clamped 50ms", got)
+	}
+	b.randFloat64 = func() float64 { return 1.5 }
+	if got := b.leaderboardRetryDelay(1, 0); got != 100*time.Millisecond {
+		t.Errorf("attempt 1 (rand=1.5) = %v, want clamped 100ms", got)
+	}
 }
 
 func TestParseRetryAfter(t *testing.T) {

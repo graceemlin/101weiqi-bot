@@ -51,26 +51,28 @@ func parseRetryAfter(header string, now time.Time) time.Duration {
 	return 0
 }
 
+func exponentialBackoff(base, maxDelay time.Duration, attempt int) time.Duration {
+	if base <= 0 || maxDelay <= 0 {
+		return 0
+	}
+	delay := base
+	for i := 1; i < attempt; i++ {
+		if delay > maxDelay/2 {
+			return maxDelay
+		}
+		delay *= 2
+	}
+	return min(delay, maxDelay)
+}
+
 // leaderboardRetryDelay computes the wait before retry attempt (1-indexed)
 // using capped exponential backoff with equal jitter, honoring retryAfter
 // hints from 429/503 responses up to cfg.RetryMaxDelay.
 func (b *Bot) leaderboardRetryDelay(attempt int, retryAfter time.Duration) time.Duration {
-	base := b.cfg.RetryBaseDelay
 	maxDelay := b.cfg.RetryMaxDelay
-	if base <= 0 || maxDelay <= 0 {
+	ceiling := exponentialBackoff(b.cfg.RetryBaseDelay, maxDelay, attempt)
+	if ceiling == 0 {
 		return 0
-	}
-
-	ceiling := base
-	for i := 1; i < attempt; i++ {
-		if ceiling > maxDelay/2 {
-			ceiling = maxDelay
-			break
-		}
-		ceiling *= 2
-	}
-	if ceiling > maxDelay {
-		ceiling = maxDelay
 	}
 
 	// Equal jitter: [ceiling/2, ceiling] spreads concurrent retries while
@@ -78,25 +80,12 @@ func (b *Bot) leaderboardRetryDelay(attempt int, retryAfter time.Duration) time.
 	half := ceiling / 2
 	jittered := half
 	if spread := ceiling - half; spread > 0 && b.randFloat64 != nil {
-		r := b.randFloat64()
-		if r < 0 {
-			r = 0
-		} else if r > 1 {
-			r = 1
-		}
-		jittered += time.Duration(r * float64(spread))
-		if jittered > ceiling {
-			jittered = ceiling
-		}
+		r := min(max(b.randFloat64(), 0), 1)
+		jittered = min(jittered+time.Duration(r*float64(spread)), ceiling)
 	}
 
 	if retryAfter > 0 {
-		if retryAfter > maxDelay {
-			retryAfter = maxDelay
-		}
-		if retryAfter > jittered {
-			return retryAfter
-		}
+		return max(jittered, min(retryAfter, maxDelay))
 	}
 
 	return jittered
@@ -310,10 +299,16 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 			continue
 		}
 
-		if isSessionExpiredStatus(response.StatusCode) {
+		var sessErr error
+		switch {
+		case isSessionExpiredStatus(response.StatusCode):
+			sessErr = fmt.Errorf("%w: fetching pop URL %s returned status %s", errSessionExpired, popURL, formatHTTPStatus(response.StatusCode, response.Status))
+		case response.StatusCode == http.StatusOK && b.isLoginRedirect(response):
+			sessErr = fmt.Errorf("%w: fetching pop URL %s redirected to login page %s", errSessionExpired, popURL, response.Request.URL.Path)
+		}
+		if sessErr != nil {
 			drainBody(response.Body)
 			response.Body.Close()
-			sessErr := fmt.Errorf("%w: fetching pop URL %s returned status %s", errSessionExpired, popURL, formatHTTPStatus(response.StatusCode, response.Status))
 			if !retriedSession && b.client.Jar != nil {
 				retriedSession = true
 				if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
@@ -341,22 +336,6 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 			}
 			nextRetryAfter = retryAfter
 			continue
-		}
-
-		if b.isLoginRedirect(response) {
-			drainBody(response.Body)
-			response.Body.Close()
-			sessErr := fmt.Errorf("%w: fetching pop URL %s redirected to login page %s", errSessionExpired, popURL, response.Request.URL.Path)
-			if !retriedSession && b.client.Jar != nil {
-				retriedSession = true
-				if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
-					return "", fmt.Errorf("%w: %w", sessErr, refreshErr)
-				}
-				skipBackoff = true
-				attempt--
-				continue
-			}
-			return "", sessErr
 		}
 
 		// convert pop URL GET response body to text

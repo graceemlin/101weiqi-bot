@@ -498,23 +498,7 @@ func (b *Bot) clearSessionCookieLocked(targetURL *url.URL) {
 }
 
 func (b *Bot) loginFailureCooldown(failures int) time.Duration {
-	base := b.cfg.LoginFailureBaseDelay
-	maxDelay := b.cfg.LoginFailureMaxDelay
-	if base <= 0 || maxDelay <= 0 {
-		return 0
-	}
-	delay := base
-	for i := 1; i < failures; i++ {
-		if delay > maxDelay/2 {
-			delay = maxDelay
-			break
-		}
-		delay *= 2
-	}
-	if delay > maxDelay {
-		return maxDelay
-	}
-	return delay
+	return exponentialBackoff(b.cfg.LoginFailureBaseDelay, b.cfg.LoginFailureMaxDelay, failures)
 }
 
 func (b *Bot) ensureSession(ctx context.Context) error {

@@ -446,6 +446,42 @@ func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
 			t.Errorf("counts = (login=%d, pop=%d), want (1, 2)", loginPosts.Load(), popHits.Load())
 		}
 	})
+
+	t.Run("retries 503 login-page response without a new login", func(t *testing.T) {
+		var popHits, loginGets, loginPosts, sleeps atomic.Int32
+		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/guan/pop/1/":
+				if popHits.Add(1) == 1 {
+					http.Redirect(w, r, "/login/", http.StatusFound)
+					return
+				}
+				fmt.Fprint(w, "board-data")
+			case "/login/":
+				loginGets.Add(1)
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprint(w, `<form action="/wq/login/"><input name="csrfmiddlewaretoken" value="mid"></form>`)
+			case "/wq/login/":
+				loginPosts.Add(1)
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.NotFound(w, r)
+			}
+		}), true)
+		b.sleep = func(time.Duration) { sleeps.Add(1) }
+
+		got, err := b.fetchLeaderboard(false, 1)
+		if err != nil {
+			t.Fatalf("fetchLeaderboard() unexpected error: %v", err)
+		}
+		if got != "board-data" {
+			t.Errorf("fetchLeaderboard() = %q, want board-data", got)
+		}
+		if popHits.Load() != 2 || loginGets.Load() != 1 || loginPosts.Load() != 0 || sleeps.Load() != 1 {
+			t.Errorf("counts = (pop=%d, loginGet=%d, loginPost=%d, sleep=%d), want (2, 1, 0, 1)",
+				popHits.Load(), loginGets.Load(), loginPosts.Load(), sleeps.Load())
+		}
+	})
 }
 
 func TestLogin_ErrorPathsAndFormPayload(t *testing.T) {
