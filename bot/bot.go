@@ -393,7 +393,7 @@ func (b *Bot) Run(ctx context.Context) error {
 		return fmt.Errorf("opening Discord session: %w", err)
 	}
 
-	fmt.Println("Bot running....")
+	log.Println("Bot running....")
 	<-runCtx.Done()
 
 	// Remove handlers and close the session before waiting so no new handler enters handlerWG.

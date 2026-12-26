@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,7 +47,7 @@ func (b *Bot) loginLocked(ctx context.Context) error {
 	b.sessionCookiePath = sessionCookie.Path
 	b.sessionEpoch.Add(1)
 
-	fmt.Println("Successfully logged in!")
+	log.Println("Successfully logged in!")
 	return nil
 }
 

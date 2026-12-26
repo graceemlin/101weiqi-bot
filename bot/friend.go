@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -104,7 +105,7 @@ func (b *Bot) friendWithCSRF(ctx context.Context, username, targetUserID string,
 		return fmt.Errorf("%w: friend POST request returned HTML login page", errSessionExpired)
 	}
 
-	fmt.Printf("Successfully friended %q!\n", username)
+	log.Printf("Successfully friended %q!", username)
 
 	return nil
 }
