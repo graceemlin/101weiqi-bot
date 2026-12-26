@@ -2,6 +2,7 @@ package bot
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
@@ -80,6 +81,107 @@ func TestSlashCommands_GlobalAndGuildMetadata(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSlashCommands_ExactDefinition(t *testing.T) {
+	minLen := 1
+	wantBase := func() []*discordgo.ApplicationCommand {
+		return []*discordgo.ApplicationCommand{
+			{
+				Type:        discordgo.ChatApplicationCommand,
+				Name:        "profile",
+				Description: "Show 101weiqi skill test results for a user",
+				Options: []*discordgo.ApplicationCommandOption{
+					{
+						Type:        discordgo.ApplicationCommandOptionString,
+						Name:        "username",
+						Description: "101weiqi username",
+						Required:    true,
+						MinLength:   &minLen,
+						MaxLength:   maxUsernameRunes,
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionBoolean,
+						Name:        "refresh",
+						Description: "Force a fresh fetch of all skill test leaderboards",
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionBoolean,
+						Name:        "truncate",
+						Description: "Show only the summary without per-level rows",
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionBoolean,
+						Name:        "graph",
+						Description: "Attach a completion-time histogram",
+					},
+				},
+			},
+			{
+				Type:        discordgo.ChatApplicationCommand,
+				Name:        "compare",
+				Description: "Compare 101weiqi skill test results for two users",
+				Options: []*discordgo.ApplicationCommandOption{
+					{
+						Type:        discordgo.ApplicationCommandOptionString,
+						Name:        "user1",
+						Description: "First 101weiqi username",
+						Required:    true,
+						MinLength:   &minLen,
+						MaxLength:   maxUsernameRunes,
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionString,
+						Name:        "user2",
+						Description: "Second 101weiqi username",
+						Required:    true,
+						MinLength:   &minLen,
+						MaxLength:   maxUsernameRunes,
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionBoolean,
+						Name:        "refresh",
+						Description: "Force a fresh fetch of all skill test leaderboards",
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionBoolean,
+						Name:        "truncate",
+						Description: "Show only the summary without per-level rows",
+					},
+					{
+						Type:        discordgo.ApplicationCommandOptionBoolean,
+						Name:        "graph",
+						Description: "Attach completion-time histograms for both users",
+					},
+				},
+			},
+			{
+				Type:        discordgo.ChatApplicationCommand,
+				Name:        "help",
+				Description: "Show bot commands and usage",
+			},
+		}
+	}
+
+	wantGlobal := wantBase()
+	contexts := []discordgo.InteractionContextType{
+		discordgo.InteractionContextGuild,
+		discordgo.InteractionContextBotDM,
+	}
+	integrationTypes := []discordgo.ApplicationIntegrationType{
+		discordgo.ApplicationIntegrationGuildInstall,
+	}
+	for _, cmd := range wantGlobal {
+		cmd.Contexts = &contexts
+		cmd.IntegrationTypes = &integrationTypes
+	}
+
+	if got := slashCommands(""); !reflect.DeepEqual(got, wantGlobal) {
+		t.Errorf("slashCommands(\"\") mismatch:\ngot:  %#v\nwant: %#v", got, wantGlobal)
+	}
+	if got, want := slashCommands("guild-123"), wantBase(); !reflect.DeepEqual(got, want) {
+		t.Errorf("slashCommands(\"guild-123\") mismatch:\ngot:  %#v\nwant: %#v", got, want)
+	}
 }
 
 func TestResolveApplicationID(t *testing.T) {

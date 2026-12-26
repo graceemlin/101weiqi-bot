@@ -10,37 +10,37 @@ type commandSyncer interface {
 	ApplicationCommandBulkOverwrite(appID, guildID string, commands []*discordgo.ApplicationCommand, options ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error)
 }
 
-func slashCommands(guildID string) []*discordgo.ApplicationCommand {
+func requiredUsernameOption(name, description string) *discordgo.ApplicationCommandOption {
 	minLen := 1
+	return &discordgo.ApplicationCommandOption{
+		Type:        discordgo.ApplicationCommandOptionString,
+		Name:        name,
+		Description: description,
+		Required:    true,
+		MinLength:   &minLen,
+		MaxLength:   maxUsernameRunes,
+	}
+}
+
+func optionalBoolOption(name, description string) *discordgo.ApplicationCommandOption {
+	return &discordgo.ApplicationCommandOption{
+		Type:        discordgo.ApplicationCommandOptionBoolean,
+		Name:        name,
+		Description: description,
+	}
+}
+
+func slashCommands(guildID string) []*discordgo.ApplicationCommand {
 	cmds := []*discordgo.ApplicationCommand{
 		{
 			Type:        discordgo.ChatApplicationCommand,
 			Name:        "profile",
 			Description: "Show 101weiqi skill test results for a user",
 			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Type:        discordgo.ApplicationCommandOptionString,
-					Name:        "username",
-					Description: "101weiqi username",
-					Required:    true,
-					MinLength:   &minLen,
-					MaxLength:   maxUsernameRunes,
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionBoolean,
-					Name:        "refresh",
-					Description: "Force a fresh fetch of all skill test leaderboards",
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionBoolean,
-					Name:        "truncate",
-					Description: "Show only the summary without per-level rows",
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionBoolean,
-					Name:        "graph",
-					Description: "Attach a completion-time histogram",
-				},
+				requiredUsernameOption("username", "101weiqi username"),
+				optionalBoolOption("refresh", "Force a fresh fetch of all skill test leaderboards"),
+				optionalBoolOption("truncate", "Show only the summary without per-level rows"),
+				optionalBoolOption("graph", "Attach a completion-time histogram"),
 			},
 		},
 		{
@@ -48,37 +48,11 @@ func slashCommands(guildID string) []*discordgo.ApplicationCommand {
 			Name:        "compare",
 			Description: "Compare 101weiqi skill test results for two users",
 			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Type:        discordgo.ApplicationCommandOptionString,
-					Name:        "user1",
-					Description: "First 101weiqi username",
-					Required:    true,
-					MinLength:   &minLen,
-					MaxLength:   maxUsernameRunes,
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionString,
-					Name:        "user2",
-					Description: "Second 101weiqi username",
-					Required:    true,
-					MinLength:   &minLen,
-					MaxLength:   maxUsernameRunes,
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionBoolean,
-					Name:        "refresh",
-					Description: "Force a fresh fetch of all skill test leaderboards",
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionBoolean,
-					Name:        "truncate",
-					Description: "Show only the summary without per-level rows",
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionBoolean,
-					Name:        "graph",
-					Description: "Attach completion-time histograms for both users",
-				},
+				requiredUsernameOption("user1", "First 101weiqi username"),
+				requiredUsernameOption("user2", "Second 101weiqi username"),
+				optionalBoolOption("refresh", "Force a fresh fetch of all skill test leaderboards"),
+				optionalBoolOption("truncate", "Show only the summary without per-level rows"),
+				optionalBoolOption("graph", "Attach completion-time histograms for both users"),
 			},
 		},
 		{
