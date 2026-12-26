@@ -176,21 +176,21 @@ func TestFormatComparisonStats(t *testing.T) {
 		// Levels 4..22: neither -> 19 no contest (***)
 	}
 
-	out, u1, u2, wins, losses, err := formatComparisonStats("alice", "bob", leaderboards, false)
+	res, err := formatComparisonStats("alice", "bob", leaderboards, false)
 	if err != nil {
 		t.Fatalf("formatComparisonStats: %v", err)
 	}
-	if wins != 1 || losses != 1 {
-		t.Errorf("wins/losses = (%d, %d), want (1, 1)", wins, losses)
+	if res.wins != 1 || res.losses != 1 {
+		t.Errorf("wins/losses = (%d, %d), want (1, 1)", res.wins, res.losses)
 	}
-	if u1.hardestLevelPassed != "14K" || u2.hardestLevelPassed != "13K" {
-		t.Errorf("hardest levels = (%q, %q), want (14K, 13K)", u1.hardestLevelPassed, u2.hardestLevelPassed)
+	if res.user1.hardestLevelPassed != "14K" || res.user2.hardestLevelPassed != "13K" {
+		t.Errorf("hardest levels = (%q, %q), want (14K, 13K)", res.user1.hardestLevelPassed, res.user2.hardestLevelPassed)
 	}
-	if u1.perfectScores != 1 || u2.perfectScores != 1 {
-		t.Errorf("perfectScores = (%d, %d), want (1, 1)", u1.perfectScores, u2.perfectScores)
+	if res.user1.perfectScores != 1 || res.user2.perfectScores != 1 {
+		t.Errorf("perfectScores = (%d, %d), want (1, 1)", res.user1.perfectScores, res.user2.perfectScores)
 	}
-	if u1.placements != 1 || u2.placements != 0 {
-		t.Errorf("placements = (%d, %d), want (1, 0)", u1.placements, u2.placements)
+	if res.user1.placements != 1 || res.user2.placements != 0 {
+		t.Errorf("placements = (%d, %d), want (1, 0)", res.user1.placements, res.user2.placements)
 	}
 	for _, wantSubstr := range []string{
 		"Skill Test Comparison: alice vs bob",
@@ -200,8 +200,8 @@ func TestFormatComparisonStats(t *testing.T) {
 		"! Ties: 1",
 		"*** No Contest: 19",
 	} {
-		if !strings.Contains(out, wantSubstr) {
-			t.Errorf("comparison output missing %q:\n%s", wantSubstr, out)
+		if !strings.Contains(res.formatted, wantSubstr) {
+			t.Errorf("comparison output missing %q:\n%s", wantSubstr, res.formatted)
 		}
 	}
 }
@@ -222,12 +222,12 @@ func TestFormatComparisonStats_SkipsMalformedNonNumericEntries(t *testing.T) {
 	leaderboards := map[int]string{
 		1: `"alice", a b c d e NOTANUM, g 20, "bob", a b c d e 9, g 15,`,
 	}
-	_, u1, u2, wins, losses, err := formatComparisonStats("alice", "bob", leaderboards, false)
+	res, err := formatComparisonStats("alice", "bob", leaderboards, false)
 	if err != nil {
 		t.Fatalf("formatComparisonStats unexpected error: %v", err)
 	}
-	if u1.userStats[1].Correct != "N/A" || u2.userStats[1].Correct != "9" || wins != 0 || losses != 1 {
-		t.Errorf("got u1=%+v u2=%+v wins=%d losses=%d", u1.userStats[1], u2.userStats[1], wins, losses)
+	if res.user1.userStats[1].Correct != "N/A" || res.user2.userStats[1].Correct != "9" || res.wins != 0 || res.losses != 1 {
+		t.Errorf("got u1=%+v u2=%+v wins=%d losses=%d", res.user1.userStats[1], res.user2.userStats[1], res.wins, res.losses)
 	}
 }
 
@@ -616,7 +616,7 @@ func TestFormatStatsExactOutput(t *testing.T) {
 		t.Errorf("formatProfileStats full row format mismatch:\n%s", fullProfile)
 	}
 
-	gotCompare, _, _, _, _, err := formatComparisonStats("alice", "bob", leaderboards, true)
+	gotCompareRes, err := formatComparisonStats("alice", "bob", leaderboards, true)
 	if err != nil {
 		t.Fatalf("formatComparisonStats: %v", err)
 	}
@@ -633,17 +633,134 @@ func TestFormatStatsExactOutput(t *testing.T) {
 		"! Ties: 0\n" +
 		"*** No Contest: 20\n" +
 		"```"
-	if gotCompare != wantCompare {
-		t.Errorf("formatComparisonStats truncated mismatch:\ngot:\n%s\nwant:\n%s", gotCompare, wantCompare)
+	if gotCompareRes.formatted != wantCompare {
+		t.Errorf("formatComparisonStats truncated mismatch:\ngot:\n%s\nwant:\n%s", gotCompareRes.formatted, wantCompare)
 	}
 
-	fullCompare, _, _, _, _, err := formatComparisonStats("alice", "bob", leaderboards, false)
+	fullCompareRes, err := formatComparisonStats("alice", "bob", leaderboards, false)
 	if err != nil {
 		t.Fatalf("formatComparisonStats full: %v", err)
 	}
-	if !strings.Contains(fullCompare, "+   15K: 10/10  20s  (Top 100) | 9/10   15s              \n") {
-		t.Errorf("formatComparisonStats full row format mismatch:\n%s", fullCompare)
+	if !strings.Contains(fullCompareRes.formatted, "+   15K: 10/10  20s  (Top 100) | 9/10   15s              \n") {
+		t.Errorf("formatComparisonStats full row format mismatch:\n%s", fullCompareRes.formatted)
 	}
+
+	t.Run("zero and one user found keep exact truncated and full output", func(t *testing.T) {
+		var emptyProfileRows, emptyCompareRows strings.Builder
+		for _, label := range popLevelLabels {
+			fmt.Fprintf(&emptyProfileRows, "%-5s\tN/A    \tN/A        \t                 \n", label+":")
+			fmt.Fprintf(&emptyCompareRows, "*** %-5sN/A    N/A            | N/A    N/A              \n", label+":")
+		}
+
+		zeroProfileTrunc, _ := formatProfileStats("alice", map[int]string{}, true)
+		wantZeroProfileTrunc := "```diff\n" +
+			"====================================================\n" +
+			"Skill Test Results: alice\n" +
+			"====================================================\n" +
+			"Highest Level Passed: N/A\n" +
+			"Perfect Scores: 0\n" +
+			"Leaderboard Placements: 0\n" +
+			"====================================================\n" +
+			"```"
+		if zeroProfileTrunc != wantZeroProfileTrunc {
+			t.Errorf("zero profile truncated mismatch:\ngot:\n%q\nwant:\n%q", zeroProfileTrunc, wantZeroProfileTrunc)
+		}
+
+		zeroProfileFull, _ := formatProfileStats("alice", map[int]string{}, false)
+		wantZeroProfileFull := "```diff\n" +
+			"====================================================\n" +
+			"Skill Test Results: alice\n" +
+			"====================================================\n" +
+			emptyProfileRows.String() +
+			"====================================================\n" +
+			"Highest Level Passed: N/A\n" +
+			"Perfect Scores: 0\n" +
+			"Leaderboard Placements: 0\n" +
+			"====================================================\n" +
+			"```"
+		if zeroProfileFull != wantZeroProfileFull {
+			t.Errorf("zero profile full mismatch:\ngot:\n%q\nwant:\n%q", zeroProfileFull, wantZeroProfileFull)
+		}
+
+		zeroCompareTrunc, err := formatComparisonStats("alice", "bob", map[int]string{}, true)
+		if err != nil {
+			t.Fatalf("formatComparisonStats zero truncated: %v", err)
+		}
+		wantZeroCompareTrunc := "```diff\n" +
+			"=========================================================\n" +
+			"Skill Test Comparison: alice vs bob\n" +
+			"=========================================================\n" +
+			"Highest Level Passed: N/A      | Highest Level Passed: N/A\n" +
+			"Perfect Scores: 0              | Perfect Scores: 0\n" +
+			"Global Leaderboards: 0         | Global Leaderboards: 0\n" +
+			"=========================================================\n" +
+			"+ Wins: 0\n" +
+			"- Losses: 0\n" +
+			"! Ties: 0\n" +
+			"*** No Contest: 22\n" +
+			"```"
+		if zeroCompareTrunc.formatted != wantZeroCompareTrunc {
+			t.Errorf("zero compare truncated mismatch:\ngot:\n%q\nwant:\n%q", zeroCompareTrunc.formatted, wantZeroCompareTrunc)
+		}
+
+		zeroCompareFull, err := formatComparisonStats("alice", "bob", map[int]string{}, false)
+		if err != nil {
+			t.Fatalf("formatComparisonStats zero full: %v", err)
+		}
+		wantZeroCompareFull := "```diff\n" +
+			"=========================================================\n" +
+			"Skill Test Comparison: alice vs bob\n" +
+			"=========================================================\n" +
+			emptyCompareRows.String() +
+			"=========================================================\n" +
+			"Highest Level Passed: N/A      | Highest Level Passed: N/A\n" +
+			"Perfect Scores: 0              | Perfect Scores: 0\n" +
+			"Global Leaderboards: 0         | Global Leaderboards: 0\n" +
+			"=========================================================\n" +
+			"+ Wins: 0\n" +
+			"- Losses: 0\n" +
+			"! Ties: 0\n" +
+			"*** No Contest: 22\n" +
+			"```"
+		if zeroCompareFull.formatted != wantZeroCompareFull {
+			t.Errorf("zero compare full mismatch:\ngot:\n%q\nwant:\n%q", zeroCompareFull.formatted, wantZeroCompareFull)
+		}
+
+		oneBoard := map[int]string{
+			1: `"alice", a b c d e 10, g 20, "alice", a b c d e 10, g 20,`,
+		}
+		oneCompareFull, err := formatComparisonStats("alice", "bob", oneBoard, false)
+		if err != nil {
+			t.Fatalf("formatComparisonStats one full: %v", err)
+		}
+		wantOneCompareRows := strings.Replace(
+			emptyCompareRows.String(),
+			"*** 15K: N/A    N/A            | N/A    N/A              \n",
+			"+   15K: 10/10  20s  (Top 100) | N/A    N/A              \n",
+			1,
+		)
+		wantOneCompareFull := "```diff\n" +
+			"=========================================================\n" +
+			"Skill Test Comparison: alice vs bob\n" +
+			"=========================================================\n" +
+			wantOneCompareRows +
+			"=========================================================\n" +
+			"Highest Level Passed: 15K      | Highest Level Passed: N/A\n" +
+			"Perfect Scores: 1              | Perfect Scores: 0\n" +
+			"Global Leaderboards: 1         | Global Leaderboards: 0\n" +
+			"=========================================================\n" +
+			"+ Wins: 1\n" +
+			"- Losses: 0\n" +
+			"! Ties: 0\n" +
+			"*** No Contest: 21\n" +
+			"```"
+		if oneCompareFull.formatted != wantOneCompareFull {
+			t.Errorf("one compare full mismatch:\ngot:\n%q\nwant:\n%q", oneCompareFull.formatted, wantOneCompareFull)
+		}
+		if oneCompareFull.user1.userStats[1].Top100 != "" {
+			t.Errorf("comparison userStats[1].Top100 = %q, want empty", oneCompareFull.user1.userStats[1].Top100)
+		}
+	})
 }
 
 var benchmarkFoundSink bool

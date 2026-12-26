@@ -30,6 +30,30 @@ type fullData struct {
 	perfectScores      int
 }
 
+type comparisonResult struct {
+	formatted string
+	user1     fullData
+	user2     fullData
+	wins      int
+	losses    int
+}
+
+func (d *fullData) recordLevelStat(stat Statistic, found bool, level, timeSuffix string) Statistic {
+	if !found {
+		return stat
+	}
+	stat.Correct += "/10"
+	stat.Time += timeSuffix
+	d.hardestLevelPassed = level
+	if stat.Correct == "10/10" {
+		d.perfectScores++
+	}
+	if stat.Leaderboard {
+		d.placements++
+	}
+	return stat
+}
+
 var (
 	errProfileNotFound = errors.New("profile not found")
 	errProfileIDAbsent = errors.New("profile userid not found")
@@ -59,24 +83,9 @@ func formatProfileStats(username string, popToCachedLeaderboardText map[int]stri
 
 		// populate Statistic struct for current user and level
 		found := populateStatistic(&userData.userStats[popLevel], userNeedle, leaderboardText)
-		currentStatistic := userData.userStats[popLevel]
-
-		// update statistics and strings
-		if found {
-			currentStatistic.Correct += "/10"
-			currentStatistic.Time += " seconds"
-			userData.hardestLevelPassed = level
-
-			// update perfect level count
-			if currentStatistic.Correct == "10/10" {
-				userData.perfectScores++
-			}
-
-			// update leaderboard placement count and leaderboard top 100 text
-			if currentStatistic.Leaderboard {
-				userData.placements++
-				currentStatistic.Top100 = "(Global Top 100)"
-			}
+		currentStatistic := userData.recordLevelStat(userData.userStats[popLevel], found, level, " seconds")
+		if found && currentStatistic.Leaderboard {
+			currentStatistic.Top100 = "(Global Top 100)"
 		}
 
 		// new result line for each level
@@ -107,7 +116,7 @@ func comparisonFillTypes(wins, losses int) (FillType, FillType) {
 	return FillStandard, FillStandard
 }
 
-func formatComparisonStats(username1, username2 string, popToCachedLeaderboardText map[int]string, truncateResults bool) (string, fullData, fullData, int, int, error) {
+func formatComparisonStats(username1, username2 string, popToCachedLeaderboardText map[int]string, truncateResults bool) (comparisonResult, error) {
 	const compareBorder = "========================================================="
 
 	var compareResults strings.Builder
@@ -138,7 +147,7 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 		// generate diff prefix
 		currentLevelComparison, err := compareStatistics(currentUser1Statistic, currentUser2Statistic)
 		if err != nil {
-			return "", fullData{}, fullData{}, 0, 0, fmt.Errorf("comparing stats for level %s: %w", level, err)
+			return comparisonResult{}, fmt.Errorf("comparing stats for level %s: %w", level, err)
 		}
 
 		// update comparison stats
@@ -153,35 +162,8 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 			ties++
 		}
 
-		if firstUserFound {
-			currentUser1Statistic.Correct += "/10"
-			currentUser1Statistic.Time += "s"
-			user1Data.hardestLevelPassed = level
-
-			if currentUser1Statistic.Correct == "10/10" {
-				user1Data.perfectScores++
-			}
-
-			if currentUser1Statistic.Leaderboard {
-				user1Data.placements++
-				currentUser1Statistic.Top100 = "(Global Top 100)"
-			}
-		}
-
-		if secondUserFound {
-			currentUser2Statistic.Correct += "/10"
-			currentUser2Statistic.Time += "s"
-			user2Data.hardestLevelPassed = level
-
-			if currentUser2Statistic.Correct == "10/10" {
-				user2Data.perfectScores++
-			}
-
-			if currentUser2Statistic.Leaderboard {
-				user2Data.placements++
-				currentUser2Statistic.Top100 = "(Global Top 100)"
-			}
-		}
+		currentUser1Statistic = user1Data.recordLevelStat(currentUser1Statistic, firstUserFound, level, "s")
+		currentUser2Statistic = user2Data.recordLevelStat(currentUser2Statistic, secondUserFound, level, "s")
 
 		var leaderboardUser1, leaderboardUser2 string
 		if currentUser1Statistic.Leaderboard {
@@ -211,7 +193,13 @@ func formatComparisonStats(username1, username2 string, popToCachedLeaderboardTe
 	// add comparison stats
 	fmt.Fprintf(&compareResults, "%s\n+ Wins: %d\n- Losses: %d\n! Ties: %d\n*** No Contest: %d\n```", compareBorder, wins, losses, ties, nocontest)
 
-	return compareResults.String(), user1Data, user2Data, wins, losses, nil
+	return comparisonResult{
+		formatted: compareResults.String(),
+		user1:     user1Data,
+		user2:     user2Data,
+		wins:      wins,
+		losses:    losses,
+	}, nil
 }
 
 func (b *Bot) addFriendRemote(ctx context.Context, username string) error {
@@ -261,14 +249,17 @@ func (b *Bot) addFriendRemote(ctx context.Context, username string) error {
 	return errSessionExpired
 }
 
-const selfLookupMessage = "You can see your own stats at https://www.101weiqi.com/guan/"
+const (
+	selfLookupMessage   = "You can see your own stats at https://www.101weiqi.com/guan/"
+	sessionErrorMessage = "the cookies aren't cookie-ing, please fix me :("
+)
 
 func friendErrorMessage(username string, err error) string {
 	switch {
 	case errors.Is(err, errFollowLimitReached):
 		return "Hourly limit for adding new 101weiqi users reached. Please try again later."
 	case errors.Is(err, errSessionExpired):
-		return "the cookies aren't cookie-ing, please fix me :("
+		return sessionErrorMessage
 	case errors.Is(err, errProfileNotFound):
 		return fmt.Sprintf("101weiqi profile for the user \"%s\" not found. Please check spelling/capitalization.", username)
 	case errors.Is(err, errProfileIDAbsent):
@@ -303,9 +294,11 @@ func compareStatistics(stat1, stat2 Statistic) (string, error) {
 	// non-numeric comparison handling
 	if stat1.Correct == "N/A" && stat2.Correct == "N/A" {
 		return "***", nil
-	} else if stat1.Correct == "N/A" {
+	}
+	if stat1.Correct == "N/A" {
 		return "-  ", nil
-	} else if stat2.Correct == "N/A" {
+	}
+	if stat2.Correct == "N/A" {
 		return "+  ", nil
 	}
 
@@ -333,13 +326,15 @@ func compareStatistics(stat1, stat2 Statistic) (string, error) {
 	// compare first by correct count, then time if result is unclear
 	if correct1 > correct2 {
 		return "+  ", nil
-	} else if correct1 < correct2 {
+	}
+	if correct1 < correct2 {
 		return "-  ", nil
 	}
 
 	if time1 == time2 {
 		return "!  ", nil
-	} else if time1 < time2 {
+	}
+	if time1 < time2 {
 		return "+  ", nil
 	}
 	return "-  ", nil

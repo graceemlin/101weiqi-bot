@@ -165,7 +165,7 @@ func (b *Bot) prepareCommandLeaderboards(ctx context.Context, responder interact
 	if err := b.ensureSession(ctx); err != nil {
 		release()
 		log.Println("Error refreshing 101weiqi session:", err)
-		editInteractionResponse(responder, i, "the cookies aren't cookie-ing, please fix me :(", nil)
+		editInteractionResponse(responder, i, sessionErrorMessage, nil)
 		return nil, nil, false
 	}
 
@@ -232,7 +232,7 @@ func (b *Bot) handleCompareCommand(ctx context.Context, responder interactionRes
 	}
 	defer release()
 
-	formatted, u1Data, u2Data, wins, losses, err := formatComparisonStats(user1, user2, boards, boolOption(data, "truncate"))
+	comparison, err := formatComparisonStats(user1, user2, boards, boolOption(data, "truncate"))
 	if err != nil {
 		log.Printf("Error formatting comparison stats for %q vs %q: %v", user1, user2, err)
 		editInteractionResponse(responder, i, "Error formatting skill test comparison.", nil)
@@ -242,14 +242,14 @@ func (b *Bot) handleCompareCommand(ctx context.Context, responder interactionRes
 	var files []*discordgo.File
 	var notes []string
 	if boolOption(data, "graph") {
-		fill1, fill2 := comparisonFillTypes(wins, losses)
+		fill1, fill2 := comparisonFillTypes(comparison.wins, comparison.losses)
 		specs := [2]struct {
 			name  string
 			stats *[numSkillTestLevels + 1]Statistic
 			fill  FillType
 		}{
-			{user1, &u1Data.userStats, fill1},
-			{user2, &u2Data.userStats, fill2},
+			{user1, &comparison.user1.userStats, fill1},
+			{user2, &comparison.user2.userStats, fill2},
 		}
 		for idx, spec := range specs {
 			if file, graphErr := b.buildHistogramFile(spec.stats, spec.name, spec.fill, idx+1); graphErr != nil {
@@ -261,7 +261,7 @@ func (b *Bot) handleCompareCommand(ctx context.Context, responder interactionRes
 		}
 	}
 
-	editInteractionResponse(responder, i, formatted, files)
+	editInteractionResponse(responder, i, comparison.formatted, files)
 	if len(notes) > 0 {
 		sendFollowup(responder, i, strings.Join(notes, "\n"))
 	}
