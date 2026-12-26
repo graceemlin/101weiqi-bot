@@ -72,7 +72,7 @@ func (b *Bot) executeLogin(ctx context.Context) (*http.Cookie, error) {
 
 	if response.StatusCode != http.StatusOK {
 		drainBody(response.Body)
-		return nil, fmt.Errorf("login page returned status %d %s", response.StatusCode, response.Status)
+		return nil, fmt.Errorf("login page returned status %s", formatHTTPStatus(response.StatusCode, response.Status))
 	}
 
 	// find csrftoken
@@ -131,7 +131,7 @@ func (b *Bot) executeLogin(ctx context.Context) (*http.Cookie, error) {
 	drainBody(loginResponse.Body)
 
 	if loginResponse.StatusCode < 200 || loginResponse.StatusCode >= 300 {
-		return nil, fmt.Errorf("login POST request returned status %d %s", loginResponse.StatusCode, loginResponse.Status)
+		return nil, fmt.Errorf("login POST request returned status %s", formatHTTPStatus(loginResponse.StatusCode, loginResponse.Status))
 	}
 
 	sessionCookie := responseChainCookie(loginResponse, "sessionid")

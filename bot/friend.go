@@ -119,11 +119,11 @@ func (b *Bot) friendWithCSRF(ctx context.Context, action ActionType, username, t
 
 	if isSessionExpiredStatus(postResponse.StatusCode) {
 		drainBody(postResponse.Body)
-		return fmt.Errorf("%w: friend POST request returned status %d %s", errSessionExpired, postResponse.StatusCode, postResponse.Status)
+		return fmt.Errorf("%w: friend POST request returned status %s", errSessionExpired, formatHTTPStatus(postResponse.StatusCode, postResponse.Status))
 	}
 	if postResponse.StatusCode < 200 || postResponse.StatusCode >= 300 {
 		drainBody(postResponse.Body)
-		return fmt.Errorf("friend POST request returned status %d %s", postResponse.StatusCode, postResponse.Status)
+		return fmt.Errorf("friend POST request returned status %s", formatHTTPStatus(postResponse.StatusCode, postResponse.Status))
 	}
 	if b.isLoginRedirect(postResponse) {
 		drainBody(postResponse.Body)

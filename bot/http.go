@@ -7,10 +7,21 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
 var errSessionExpired = errors.New("101weiqi session expired")
+
+func formatHTTPStatus(code int, status string) string {
+	if status != "" {
+		return status
+	}
+	if text := http.StatusText(code); text != "" {
+		return fmt.Sprintf("%d %s", code, text)
+	}
+	return strconv.Itoa(code)
+}
 
 func isSessionExpiredStatus(statusCode int) bool {
 	return statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden

@@ -379,15 +379,15 @@ func (b *Bot) fetchProfilePage(ctx context.Context, username string) (profilePag
 
 	if isSessionExpiredStatus(response.StatusCode) {
 		drainBody(response.Body)
-		return profilePage{}, fmt.Errorf("%w: profile returned status %d %s", errSessionExpired, response.StatusCode, response.Status)
+		return profilePage{}, fmt.Errorf("%w: profile returned status %s", errSessionExpired, formatHTTPStatus(response.StatusCode, response.Status))
 	}
 	if response.StatusCode == http.StatusNotFound {
 		drainBody(response.Body)
-		return profilePage{}, fmt.Errorf("%w: %d %s", errProfileNotFound, response.StatusCode, response.Status)
+		return profilePage{}, fmt.Errorf("%w: %s", errProfileNotFound, formatHTTPStatus(response.StatusCode, response.Status))
 	}
 	if response.StatusCode != http.StatusOK {
 		drainBody(response.Body)
-		return profilePage{}, fmt.Errorf("fetching profile URL %s returned status %d %s", profileURL, response.StatusCode, response.Status)
+		return profilePage{}, fmt.Errorf("fetching profile URL %s returned status %s", profileURL, formatHTTPStatus(response.StatusCode, response.Status))
 	}
 	if b.isLoginRedirect(response) {
 		drainBody(response.Body)

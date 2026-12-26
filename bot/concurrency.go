@@ -272,7 +272,6 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 	popURL := b.leaderboardURLFor(popLevel)
 
 	var lastErr error
-	var lastStatus int
 	var lastStatusText string
 	var nextRetryAfter time.Duration
 	retriedSession := false
@@ -314,7 +313,7 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 		if isSessionExpiredStatus(response.StatusCode) {
 			drainBody(response.Body)
 			response.Body.Close()
-			sessErr := fmt.Errorf("%w: fetching pop URL %s returned status %d %s", errSessionExpired, popURL, response.StatusCode, response.Status)
+			sessErr := fmt.Errorf("%w: fetching pop URL %s returned status %s", errSessionExpired, popURL, formatHTTPStatus(response.StatusCode, response.Status))
 			if !retriedSession && b.client.Jar != nil {
 				retriedSession = true
 				if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
@@ -329,14 +328,13 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 
 		if response.StatusCode != http.StatusOK {
 			lastErr = nil
-			lastStatus = response.StatusCode
-			lastStatusText = response.Status
+			lastStatusText = formatHTTPStatus(response.StatusCode, response.Status)
 			now := b.currentTime()
 			retryAfter := parseRetryAfter(response.Header.Get("Retry-After"), now)
 			drainBody(response.Body)
 			response.Body.Close()
 			if !isRetryableStatus(response.StatusCode) {
-				return "", fmt.Errorf("fetching pop URL %s returned status %d %s", popURL, lastStatus, lastStatusText)
+				return "", fmt.Errorf("fetching pop URL %s returned status %s", popURL, lastStatusText)
 			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", fmt.Errorf("fetching pop URL %s: %w", popURL, ctxErr)
@@ -386,5 +384,5 @@ func (b *Bot) fetchLeaderboardContext(ctx context.Context, cached bool, popLevel
 	if lastErr != nil {
 		return "", fmt.Errorf("fetching pop URL %s: %w", popURL, lastErr)
 	}
-	return "", fmt.Errorf("fetching pop URL %s returned status %d %s", popURL, lastStatus, lastStatusText)
+	return "", fmt.Errorf("fetching pop URL %s returned status %s", popURL, lastStatusText)
 }

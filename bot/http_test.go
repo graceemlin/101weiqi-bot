@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,6 +37,56 @@ func TestReadBodyLimited(t *testing.T) {
 	if _, err := readBodyLimited(strings.NewReader("123456"), 5); err == nil {
 		t.Fatal("expected overflow error when body exceeds limit")
 	}
+}
+
+func TestFormatHTTPStatus(t *testing.T) {
+	tests := []struct {
+		name   string
+		code   int
+		status string
+		want   string
+	}{
+		{"uses non-empty status", http.StatusNotFound, "404 Not Found", "404 Not Found"},
+		{"preserves custom status text", http.StatusServiceUnavailable, "503 Custom", "503 Custom"},
+		{"falls back to standard text", http.StatusNotFound, "", "404 Not Found"},
+		{"falls back to code when text is empty", 599, "", "599"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatHTTPStatus(tc.code, tc.status); got != tc.want {
+				t.Errorf("formatHTTPStatus(%d, %q) = %q, want %q", tc.code, tc.status, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("fetchProfilePage does not repeat status code", func(t *testing.T) {
+		for _, status := range []string{"404 Not Found", ""} {
+			b, err := New(Config{
+				ProfileURL: "http://example.test/u/",
+				HTTPClient: &http.Client{
+					Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Status:     status,
+							Request:    req,
+							Body:       io.NopCloser(strings.NewReader("")),
+							Header:     make(http.Header),
+						}, nil
+					}),
+				},
+			})
+			if err != nil {
+				t.Fatalf("New(): %v", err)
+			}
+			_, err = b.fetchProfilePage(context.Background(), "ghost")
+			if err == nil {
+				t.Fatal("fetchProfilePage() error = nil, want 404 error")
+			}
+			if !strings.Contains(err.Error(), "404 Not Found") || strings.Contains(err.Error(), "404 404") {
+				t.Errorf("status=%q error = %q, want single 404 Not Found", status, err.Error())
+			}
+		}
+	})
 }
 
 func TestFriendWithCSRF_HeadersAndResponseValidation(t *testing.T) {
