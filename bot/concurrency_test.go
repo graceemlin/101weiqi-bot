@@ -97,6 +97,18 @@ func TestNew_ConfigValidationAndDefaults(t *testing.T) {
 	if bSmallMax.cfg.RetryMaxDelay != 50*time.Millisecond || bSmallMax.cfg.RetryBaseDelay != 50*time.Millisecond {
 		t.Errorf("small RetryMaxDelay: base=%v max=%v, want both 50ms", bSmallMax.cfg.RetryBaseDelay, bSmallMax.cfg.RetryMaxDelay)
 	}
+	if bSmallMax.cfg.CommandCooldown != 0 {
+		t.Errorf("CommandCooldown = %v, want 0 (disabled)", bSmallMax.cfg.CommandCooldown)
+	}
+	bSmallLoginMax, err := New(Config{
+		LoginFailureMaxDelay: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New(small LoginFailureMaxDelay): %v", err)
+	}
+	if bSmallLoginMax.cfg.LoginFailureMaxDelay != 10*time.Second || bSmallLoginMax.cfg.LoginFailureBaseDelay != 10*time.Second {
+		t.Errorf("small LoginFailureMaxDelay: base=%v max=%v, want both 10s", bSmallLoginMax.cfg.LoginFailureBaseDelay, bSmallLoginMax.cfg.LoginFailureMaxDelay)
+	}
 }
 
 func TestLeaderboardRetryDelay_ExponentialBackoffJitterAndRetryAfter(t *testing.T) {

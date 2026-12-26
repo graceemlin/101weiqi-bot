@@ -3,6 +3,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -175,54 +176,22 @@ func (c Config) withDefaults() (Config, error) {
 		return Config{}, fmt.Errorf("LoginFailureMaxDelay must be non-negative, got %v", c.LoginFailureMaxDelay)
 	}
 
-	if c.AttentionURL == "" {
-		c.AttentionURL = defaultAttentionURL
-	}
-	if c.HomeURL == "" {
-		c.HomeURL = defaultHomeURL
-	}
-	if c.LeaderboardURL == "" {
-		c.LeaderboardURL = defaultLeaderboardURL
-	}
-	if c.LoginURL == "" {
-		c.LoginURL = defaultLoginURL
-	}
-	if c.LoginWQURL == "" {
-		c.LoginWQURL = defaultLoginWQURL
-	}
-	if c.ProfileURL == "" {
-		c.ProfileURL = defaultProfileURL
-	}
-	if c.HTTPTimeout == 0 {
-		c.HTTPTimeout = defaultHTTPTimeout
-	}
-	if c.CommandTimeout == 0 {
-		c.CommandTimeout = defaultCommandTimeout
-	}
-	if c.MaxConcurrentCommands == 0 {
-		c.MaxConcurrentCommands = defaultMaxConcurrentCommands
-	}
-	if c.MaxFollowsPerHour == 0 {
-		c.MaxFollowsPerHour = defaultMaxFollowsPerHour
-	}
-	if c.RetryMaxDelay == 0 {
-		c.RetryMaxDelay = defaultRetryMaxDelay
-	}
-	if c.RetryBaseDelay == 0 {
-		c.RetryBaseDelay = min(defaultRetryBaseDelay, c.RetryMaxDelay)
-	}
-	if c.RetryMaxDelay < c.RetryBaseDelay {
-		c.RetryMaxDelay = c.RetryBaseDelay
-	}
-	if c.LoginFailureMaxDelay == 0 {
-		c.LoginFailureMaxDelay = defaultLoginFailureMaxDelay
-	}
-	if c.LoginFailureBaseDelay == 0 {
-		c.LoginFailureBaseDelay = min(defaultLoginFailureBaseDelay, c.LoginFailureMaxDelay)
-	}
-	if c.LoginFailureMaxDelay < c.LoginFailureBaseDelay {
-		c.LoginFailureMaxDelay = c.LoginFailureBaseDelay
-	}
+	c.AttentionURL = cmp.Or(c.AttentionURL, defaultAttentionURL)
+	c.HomeURL = cmp.Or(c.HomeURL, defaultHomeURL)
+	c.LeaderboardURL = cmp.Or(c.LeaderboardURL, defaultLeaderboardURL)
+	c.LoginURL = cmp.Or(c.LoginURL, defaultLoginURL)
+	c.LoginWQURL = cmp.Or(c.LoginWQURL, defaultLoginWQURL)
+	c.ProfileURL = cmp.Or(c.ProfileURL, defaultProfileURL)
+	c.HTTPTimeout = cmp.Or(c.HTTPTimeout, defaultHTTPTimeout)
+	c.CommandTimeout = cmp.Or(c.CommandTimeout, defaultCommandTimeout)
+	c.MaxConcurrentCommands = cmp.Or(c.MaxConcurrentCommands, defaultMaxConcurrentCommands)
+	c.MaxFollowsPerHour = cmp.Or(c.MaxFollowsPerHour, defaultMaxFollowsPerHour)
+	c.RetryMaxDelay = cmp.Or(c.RetryMaxDelay, defaultRetryMaxDelay)
+	c.RetryBaseDelay = cmp.Or(c.RetryBaseDelay, min(defaultRetryBaseDelay, c.RetryMaxDelay))
+	c.RetryMaxDelay = max(c.RetryMaxDelay, c.RetryBaseDelay)
+	c.LoginFailureMaxDelay = cmp.Or(c.LoginFailureMaxDelay, defaultLoginFailureMaxDelay)
+	c.LoginFailureBaseDelay = cmp.Or(c.LoginFailureBaseDelay, min(defaultLoginFailureBaseDelay, c.LoginFailureMaxDelay))
+	c.LoginFailureMaxDelay = max(c.LoginFailureMaxDelay, c.LoginFailureBaseDelay)
 
 	return c, nil
 }
