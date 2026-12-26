@@ -130,7 +130,7 @@ func (b *Bot) renderGraph(statArray *[numSkillTestLevels + 1]Statistic, username
 	histogram.Title.Padding = vg.Points(30)
 
 	// label the x-axis
-	histogram.X.Tick.Marker = plot.TickerFunc(func(min, max float64) []plot.Tick {
+	histogram.X.Tick.Marker = plot.TickerFunc(func(_, _ float64) []plot.Tick {
 		ticks := make([]plot.Tick, numSkillTestLevels)
 		for popLevel := 1; popLevel <= numSkillTestLevels; popLevel++ {
 			ticks[popLevel-1] = plot.Tick{
