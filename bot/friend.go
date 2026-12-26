@@ -6,18 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-)
-
-// ActionType defines friend operations on 101weiqi.
-type ActionType int
-
-const (
-	// ActionUnfriend removes a user from the 101weiqi friends list.
-	ActionUnfriend ActionType = iota
-	// ActionAddFriend adds a user to the 101weiqi friends list.
-	ActionAddFriend
 )
 
 func (b *Bot) profileURLFor(username string) string {
@@ -47,30 +36,7 @@ func (b *Bot) findCookieValue(resp *http.Response, name string) string {
 	return ""
 }
 
-func (b *Bot) friend(ctx context.Context, action ActionType, username, targetUserID string) error {
-	for attempt := range 2 {
-		epoch := b.sessionEpoch.Load()
-		b.sessionRWMu.RLock()
-		page, err := b.fetchProfilePage(ctx, username)
-		if err == nil {
-			err = b.friendWithCSRF(ctx, action, username, targetUserID, page)
-		}
-		b.sessionRWMu.RUnlock()
-		if err == nil {
-			return nil
-		}
-		if attempt == 0 && errors.Is(err, errSessionExpired) && b.client != nil && b.client.Jar != nil {
-			if refreshErr := b.refreshSession(ctx, epoch); refreshErr != nil {
-				return fmt.Errorf("%w: %w", err, refreshErr)
-			}
-			continue
-		}
-		return err
-	}
-	return errSessionExpired
-}
-
-func (b *Bot) friendWithCSRF(ctx context.Context, action ActionType, username, targetUserID string, page profilePage) error {
+func (b *Bot) friendWithCSRF(ctx context.Context, username, targetUserID string, page profilePage) error {
 	if b.client == nil {
 		return errors.New("HTTP client is not initialized")
 	}
@@ -84,7 +50,7 @@ func (b *Bot) friendWithCSRF(ctx context.Context, action ActionType, username, t
 	// create form data for POST
 	formData := url.Values{
 		"userid":              {targetUserID},
-		"attion":              {strconv.Itoa(int(action))},
+		"attion":              {"1"},
 		"csrfmiddlewaretoken": {page.csrfMiddlewareToken},
 	}
 
@@ -138,11 +104,7 @@ func (b *Bot) friendWithCSRF(ctx context.Context, action ActionType, username, t
 		return fmt.Errorf("%w: friend POST request returned HTML login page", errSessionExpired)
 	}
 
-	if action == ActionAddFriend {
-		fmt.Printf("Successfully friended %q!\n", username)
-	} else {
-		fmt.Printf("Successfully unfriended %q!\n", username)
-	}
+	fmt.Printf("Successfully friended %q!\n", username)
 
 	return nil
 }

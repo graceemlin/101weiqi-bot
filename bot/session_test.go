@@ -359,7 +359,7 @@ func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
 		}
 	})
 
-	t.Run("recovers from 403 in standalone friend under concurrent readers", func(t *testing.T) {
+	t.Run("recovers from 403 in addFriendRemote under concurrent readers", func(t *testing.T) {
 		var loginPosts atomic.Int32
 		b := setupHandlerBot(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -372,7 +372,7 @@ func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 			case "/u/alice/":
 				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-a", Path: "/"})
-				fmt.Fprint(w, `<input name="csrfmiddlewaretoken" value="mid-a">`)
+				fmt.Fprint(w, `<span class="staruser" userid="101"></span><input name="csrfmiddlewaretoken" value="mid-a">`)
 			case "/attionuser/":
 				c, err := r.Cookie("sessionid")
 				if err != nil || c.Value != "fresh-session" {
@@ -390,8 +390,8 @@ func TestSessionRecovery_FriendAndProfileRetryOnce(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if err := b.friend(context.Background(), ActionUnfriend, "alice", "101"); err != nil {
-					t.Errorf("friend() failed: %v", err)
+				if err := b.addFriendRemote(context.Background(), "alice"); err != nil {
+					t.Errorf("addFriendRemote() failed: %v", err)
 				}
 			}()
 		}

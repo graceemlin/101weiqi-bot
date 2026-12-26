@@ -119,7 +119,7 @@ func TestFriendWithCSRF_HeadersAndResponseValidation(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		if err := b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page); err != nil {
+		if err := b.friendWithCSRF(context.Background(), "alice", "101", page); err != nil {
 			t.Fatalf("friendWithCSRF() unexpected error: %v", err)
 		}
 		if gotOrigin != srv.URL {
@@ -155,7 +155,7 @@ func TestFriendWithCSRF_HeadersAndResponseValidation(t *testing.T) {
 					t.Fatalf("New(): %v", err)
 				}
 
-				err = b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page)
+				err = b.friendWithCSRF(context.Background(), "alice", "101", page)
 				if err == nil || !strings.Contains(err.Error(), "login page") {
 					t.Fatalf("friendWithCSRF() error = %v, want login redirect error", err)
 				}
@@ -182,7 +182,7 @@ func TestFriendWithCSRF_HeadersAndResponseValidation(t *testing.T) {
 			t.Fatalf("New(): %v", err)
 		}
 
-		err = b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page)
+		err = b.friendWithCSRF(context.Background(), "alice", "101", page)
 		if err == nil || !strings.Contains(err.Error(), "HTML login page") {
 			t.Fatalf("friendWithCSRF() error = %v, want HTML login page error", err)
 		}

@@ -232,7 +232,7 @@ func (b *Bot) addFriendRemote(ctx context.Context, username string) error {
 				b.sessionRWMu.RUnlock()
 				return errFollowLimitReached
 			}
-			friendErr = b.friendWithCSRF(ctx, ActionAddFriend, username, page.userID, page)
+			friendErr = b.friendWithCSRF(ctx, username, page.userID, page)
 		}
 		b.sessionRWMu.RUnlock()
 

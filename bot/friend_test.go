@@ -158,61 +158,11 @@ func TestFetchProfilePage(t *testing.T) {
 	})
 }
 
-func TestFriendAndFriendWithCSRF(t *testing.T) {
-	t.Run("standalone ActionUnfriend succeeds without staruser userid attribute", func(t *testing.T) {
-		var profileGets, friendPosts atomic.Int32
-		var formMu sync.Mutex
-		var gotUserID, gotAttion, gotCSRF string
-
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/u/oldfriend/":
-				profileGets.Add(1)
-				http.SetCookie(w, &http.Cookie{Name: "csrftoken", Value: "csrf-u", Path: "/"})
-				fmt.Fprint(w, `<form><input name="csrfmiddlewaretoken" value="mid-u"></form>`)
-			case "/attionuser/":
-				friendPosts.Add(1)
-				if err := r.ParseForm(); err == nil {
-					formMu.Lock()
-					gotUserID = r.FormValue("userid")
-					gotAttion = r.FormValue("attion")
-					gotCSRF = r.FormValue("csrfmiddlewaretoken")
-					formMu.Unlock()
-				}
-				w.WriteHeader(http.StatusOK)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		defer srv.Close()
-
-		b, err := New(Config{
-			ProfileURL:   srv.URL + "/u/",
-			AttentionURL: srv.URL + "/attionuser/",
-			HTTPClient:   srv.Client(),
-		})
-		if err != nil {
-			t.Fatalf("New(): %v", err)
-		}
-
-		if err := b.friend(context.Background(), ActionUnfriend, "oldfriend", "777"); err != nil {
-			t.Fatalf("friend(ActionUnfriend) unexpected error: %v", err)
-		}
-		if profileGets.Load() != 1 || friendPosts.Load() != 1 {
-			t.Errorf("HTTP counts = (profile=%d, post=%d), want (1, 1)", profileGets.Load(), friendPosts.Load())
-		}
-		formMu.Lock()
-		uid, attion, csrf := gotUserID, gotAttion, gotCSRF
-		formMu.Unlock()
-		if uid != "777" || attion != "0" || csrf != "mid-u" {
-			t.Errorf("POST form = (userid=%q, attion=%q, csrf=%q), want (777, 0, mid-u)", uid, attion, csrf)
-		}
-	})
-
+func TestFriendWithCSRF(t *testing.T) {
 	t.Run("friendWithCSRF honors hasCSRFMiddlewareToken for empty value attribute", func(t *testing.T) {
 		var friendPosts atomic.Int32
 		var formMu sync.Mutex
-		var gotCSRF string
+		var gotUserID, gotAttion, gotCSRF string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/attionuser/" {
 				http.NotFound(w, r)
@@ -221,6 +171,8 @@ func TestFriendAndFriendWithCSRF(t *testing.T) {
 			friendPosts.Add(1)
 			if err := r.ParseForm(); err == nil {
 				formMu.Lock()
+				gotUserID = r.FormValue("userid")
+				gotAttion = r.FormValue("attion")
 				gotCSRF = r.FormValue("csrfmiddlewaretoken")
 				formMu.Unlock()
 			}
@@ -242,14 +194,14 @@ func TestFriendAndFriendWithCSRF(t *testing.T) {
 			csrfMiddlewareToken:    "",
 			hasCSRFMiddlewareToken: true,
 		}
-		if err := b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page); err != nil {
+		if err := b.friendWithCSRF(context.Background(), "alice", "101", page); err != nil {
 			t.Fatalf("friendWithCSRF() unexpected error: %v", err)
 		}
 		formMu.Lock()
-		csrf := gotCSRF
+		uid, attion, csrf := gotUserID, gotAttion, gotCSRF
 		formMu.Unlock()
-		if friendPosts.Load() != 1 || csrf != "" {
-			t.Errorf("POST count=%d csrf=%q, want 1 and empty string", friendPosts.Load(), csrf)
+		if friendPosts.Load() != 1 || uid != "101" || attion != "1" || csrf != "" {
+			t.Errorf("POST count=%d form=(userid=%q, attion=%q, csrf=%q), want 1 and (101, 1, \"\")", friendPosts.Load(), uid, attion, csrf)
 		}
 	})
 
@@ -285,7 +237,7 @@ func TestFriendAndFriendWithCSRF(t *testing.T) {
 			csrfMiddlewareToken:    "mid-1",
 			hasCSRFMiddlewareToken: true,
 		}
-		err = b.friendWithCSRF(context.Background(), ActionAddFriend, "alice", "101", page)
+		err = b.friendWithCSRF(context.Background(), "alice", "101", page)
 		if !errors.Is(err, redirectErr) {
 			t.Fatalf("friendWithCSRF() error = %v, want wrapping %v", err, redirectErr)
 		}
