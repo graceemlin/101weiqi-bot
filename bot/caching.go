@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
@@ -12,6 +13,45 @@ import (
 	"strings"
 	"sync"
 )
+
+func writeFileAtomic(path string, write func(io.Writer) error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating directory: %w", err)
+	}
+
+	tempFile, err := os.CreateTemp(dir, filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return fmt.Errorf("creating temporary file: %w", err)
+	}
+	tempPath := tempFile.Name()
+	closed := false
+	cleanupTemp := true
+	defer func() {
+		if !closed {
+			_ = tempFile.Close()
+		}
+		if cleanupTemp {
+			_ = os.Remove(tempPath)
+		}
+	}()
+
+	if err := write(tempFile); err != nil {
+		return err
+	}
+	if err := tempFile.Sync(); err != nil {
+		return fmt.Errorf("syncing temporary file: %w", err)
+	}
+	closed = true
+	if err := tempFile.Close(); err != nil {
+		return fmt.Errorf("closing temporary file: %w", err)
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return fmt.Errorf("renaming temporary file: %w", err)
+	}
+	cleanupTemp = false
+	return nil
+}
 
 func (b *Bot) cleanupStaleTempFiles() {
 	cleanDir := func(dir string, match func(string) bool) {
@@ -109,52 +149,20 @@ func (b *Bot) saveFriendCache(friends map[string]string) error {
 		return nil
 	}
 
-	// ensure parent directory exists
-	tempDirectory := filepath.Dir(b.cfg.CacheFile)
-	if err := os.MkdirAll(tempDirectory, 0o700); err != nil {
-		return fmt.Errorf("creating friend cache directory: %w", err)
-	}
-
-	// create a temporary file
-	tempFriendCache, err := os.CreateTemp(tempDirectory, filepath.Base(b.cfg.CacheFile)+".tmp.*")
-	if err != nil {
-		return fmt.Errorf("creating temporary friend cache file: %w", err)
-	}
-	tempPath := tempFriendCache.Name()
-	cleanupTemp := true
-	defer func() {
-		if cleanupTemp {
-			_ = os.Remove(tempPath)
+	if err := writeFileAtomic(b.cfg.CacheFile, func(w io.Writer) error {
+		friendWriter := bufio.NewWriter(w)
+		for username, userID := range friends {
+			if _, err := fmt.Fprintf(friendWriter, "%s:%s\n", username, userID); err != nil {
+				return fmt.Errorf("writing entry: %w", err)
+			}
 		}
-	}()
-
-	// write updated friend information to the temp file
-	friendWriter := bufio.NewWriter(tempFriendCache)
-	for username, userID := range friends {
-		if _, err := fmt.Fprintf(friendWriter, "%s:%s\n", username, userID); err != nil {
-			_ = tempFriendCache.Close()
-			return fmt.Errorf("writing friend cache entry: %w", err)
+		if err := friendWriter.Flush(); err != nil {
+			return fmt.Errorf("flushing file: %w", err)
 		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("saving friend cache: %w", err)
 	}
-
-	if err := friendWriter.Flush(); err != nil {
-		_ = tempFriendCache.Close()
-		return fmt.Errorf("flushing friend cache file: %w", err)
-	}
-	if err := tempFriendCache.Sync(); err != nil {
-		_ = tempFriendCache.Close()
-		return fmt.Errorf("syncing temporary friend cache file: %w", err)
-	}
-	if err := tempFriendCache.Close(); err != nil {
-		return fmt.Errorf("closing temporary friend cache file: %w", err)
-	}
-
-	// replace the cache file with the temp file
-	if err := os.Rename(tempPath, b.cfg.CacheFile); err != nil {
-		return fmt.Errorf("renaming temporary friend cache file: %w", err)
-	}
-	cleanupTemp = false
-
 	return nil
 }
 
@@ -245,44 +253,15 @@ func (b *Bot) saveSkillTestCache(popLevel int, leaderboardText string) error {
 		return nil
 	}
 
-	if err := os.MkdirAll(b.cfg.CacheDir, 0o700); err != nil {
-		return fmt.Errorf("creating leaderboard cache directory: %w", err)
-	}
-
 	cachePath := filepath.Join(b.cfg.CacheDir, fmt.Sprintf("pop_%d.txt", popLevel))
-
-	// create temp leaderboard cache file
-	tempSkillTestFile, err := os.CreateTemp(b.cfg.CacheDir, fmt.Sprintf("pop_%d.tmp.*", popLevel))
-	if err != nil {
-		return fmt.Errorf("creating temporary leaderboard cache file: %w", err)
-	}
-	tempPath := tempSkillTestFile.Name()
-	cleanupTemp := true
-	defer func() {
-		if cleanupTemp {
-			_ = os.Remove(tempPath)
+	if err := writeFileAtomic(cachePath, func(w io.Writer) error {
+		if _, err := io.WriteString(w, leaderboardText); err != nil {
+			return fmt.Errorf("writing file: %w", err)
 		}
-	}()
-
-	// write to temp leaderboard cache file
-	if _, err := tempSkillTestFile.WriteString(leaderboardText); err != nil {
-		_ = tempSkillTestFile.Close()
-		return fmt.Errorf("writing temporary leaderboard cache file: %w", err)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("saving leaderboard cache: %w", err)
 	}
-	if err := tempSkillTestFile.Sync(); err != nil {
-		_ = tempSkillTestFile.Close()
-		return fmt.Errorf("syncing temporary leaderboard cache file: %w", err)
-	}
-	if err := tempSkillTestFile.Close(); err != nil {
-		return fmt.Errorf("closing temporary leaderboard cache file: %w", err)
-	}
-
-	// replace the cache file with the temp file
-	if err := os.Rename(tempPath, cachePath); err != nil {
-		return fmt.Errorf("renaming temporary leaderboard cache file: %w", err)
-	}
-	cleanupTemp = false
-
 	return nil
 }
 

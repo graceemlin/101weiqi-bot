@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"image/color"
+	"io"
 	"log"
 	"math"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -170,42 +170,14 @@ func (b *Bot) writeHistogramFile(data []byte) error {
 	b.graphMu.Lock()
 	defer b.graphMu.Unlock()
 
-	dir := filepath.Dir(b.cfg.HistogramFile)
-	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("creating histogram directory: %w", err)
+	if err := writeFileAtomic(b.cfg.HistogramFile, func(w io.Writer) error {
+		if _, err := w.Write(data); err != nil {
+			return fmt.Errorf("writing file: %w", err)
 		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("saving histogram file: %w", err)
 	}
-
-	tmpFile, err := os.CreateTemp(dir, filepath.Base(b.cfg.HistogramFile)+".tmp.*")
-	if err != nil {
-		return fmt.Errorf("creating temporary histogram file: %w", err)
-	}
-	tmpName := tmpFile.Name()
-	cleanupTemp := true
-	defer func() {
-		if cleanupTemp {
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("writing temporary histogram file: %w", err)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("syncing temporary histogram file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("closing temporary histogram file: %w", err)
-	}
-
-	if err := os.Rename(tmpName, b.cfg.HistogramFile); err != nil {
-		return fmt.Errorf("renaming temporary histogram file: %w", err)
-	}
-	cleanupTemp = false
-
 	return nil
 }
 

@@ -1,7 +1,9 @@
 package bot
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -535,5 +537,78 @@ func TestCaches_ReadsAndLoadsIgnoreWriteMutexes(t *testing.T) {
 	})
 	assertDoesNotBlockWhileLocked(t, &b.skillTestOverflowWriteMu, "addToSkillTestCache(1)", func() error {
 		return b.addToSkillTestCache(1, "level-1-updated")
+	})
+}
+
+func TestWriteFileAtomic(t *testing.T) {
+	t.Run("creates parent dir and uses base tmp name", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "nested")
+		target := filepath.Join(dir, "pop_5.txt")
+		var sawTemp bool
+		err := writeFileAtomic(target, func(w io.Writer) error {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), "pop_5.txt.tmp.") {
+					sawTemp = true
+				}
+			}
+			_, err = io.WriteString(w, "data")
+			return err
+		})
+		if err != nil {
+			t.Fatalf("writeFileAtomic() error = %v", err)
+		}
+		if !sawTemp {
+			t.Error("expected temporary file with prefix pop_5.txt.tmp.")
+		}
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatalf("Stat(%s): %v", dir, err)
+			}
+			if info.Mode().Perm() != 0o700 {
+				t.Errorf("dir perm = %o, want 700", info.Mode().Perm())
+			}
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || string(got) != "data" {
+			t.Errorf("ReadFile = (%q, %v), want (data, nil)", string(got), err)
+		}
+	})
+
+	t.Run("removes temporary file when write fails", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "out.txt")
+		boom := errors.New("write failed")
+		err := writeFileAtomic(target, func(w io.Writer) error {
+			_, _ = io.WriteString(w, "partial")
+			return boom
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("writeFileAtomic() error = %v, want %v", err, boom)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("expected empty dir after failure, got %v", entries)
+		}
+	})
+
+	t.Run("cleanupStaleTempFiles removes pop txt tmp files", func(t *testing.T) {
+		dir := t.TempDir()
+		stale := filepath.Join(dir, "pop_5.txt.tmp.12345")
+		if err := os.WriteFile(stale, []byte("orphan"), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		b := newTestCacheBot(t, dir, "")
+		b.cleanupStaleTempFiles()
+		if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Stat(%s) err = %v, want ErrNotExist", stale, err)
+		}
 	})
 }
