@@ -78,7 +78,7 @@ Requires [Go](https://go.dev/dl/), a 101weiqi.com account, and a Discord bot app
 - **2026-12-24:** Committed `go.mod`/`go.sum`, moved credentials to environment variables (`DISCORD_BOT_TOKEN`, `WEIQI_USERNAME`, `WEIQI_PASSWORD`), replaced `log.Fatal` crashes in `bot` goroutines/handlers with error returns, closed retry HTTP response bodies, added mutex protection for caches, and added unit tests.
 - **2026-12-09:** Refactored the `bot` package to idiomatic Go, improved startup/cache error handling, updated `main.go` defaults, and refreshed the README.
 - **2025-11-18:** Unarchived 101weiqi-bot and added support for the updated 101weiqi.com interface.
-- **2025-04-29:** 101weiqi-bot is currently non-functional as its data source, 101weiqi.com, is undergoing significant updates. Suspending development of this project until the 101weiqi.com website reaches operational stability.
+- **2025-04-29:** 101weiqi-bot was non-functional while 101weiqi.com underwent significant updates. Suspended development until the 101weiqi.com website became stable.
 - **2025-02-28:** Merged and adjusted @redreoicy's formatting PR.
 - **2025-02-26:** Added a fetch delay to avoid exceeding rate limits, created a setup section in the README, merged and adjusted @redreoicy's formatting PR.
 - **2025-02-18:** Added simple histograms, updated regex queries to support expanded character sets.
